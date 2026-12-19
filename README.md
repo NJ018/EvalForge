@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-design%20%2F%20planned-orange)
+![Status](https://img.shields.io/badge/status-Phase%200%20foundation-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status:** Architecture and implementation blueprint. This README defines the intended product and engineering contracts; it does not claim that a repository, deployment, API, or feature has already been implemented or tested. Paths, commands, schemas, and API examples below are proposed conventions. Update them against the actual implementation as the project evolves.
+> **Project status:** The Phase 0 scaffold includes the local API, worker, project UI, and deterministic fixtures. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md). The evaluation, provider, and advanced features described below are design contracts.
 
 ---
 
@@ -481,7 +481,7 @@ Supporting services also include identity, secret references, artifact storage, 
 | CI/CD | GitHub Actions | Repeatable checks, gated releases, and evaluation jobs. |
 | Deployment | Docker Compose locally; managed services or containers in production | Development parity without premature orchestration complexity. |
 
-These are architectural choices, not installed dependencies. Select and pin supported, security-reviewed releases when scaffolding. Avoid introducing Kubernetes, a separate vector database, a gateway proxy, or extra distributed services until the workload and operational needs justify them.
+The dependency lockfiles record the packages installed for the current scaffold. The table also includes technologies planned for later phases. Introduce additional services when the workload and operational needs justify them.
 
 ## 10. Model gateway and LiteLLM
 
@@ -1350,91 +1350,77 @@ Keep examples synthetic or licensed for redistribution. Real tenant datasets, AP
 
 ## 22. Local development and configuration
 
-> **Implementation prerequisite:** No repository source files were supplied for this design. The commands below describe the intended developer workflow after the corresponding scaffold, dependency lockfiles, migration configuration, and Compose services are created. They have not been run and are not presented as a working installation procedure for an existing application.
-
 ### 22.1 Prerequisites
 
-- A supported Python release and Python package manager with reproducible dependency locking (for example, `uv`).
-- A supported Node.js LTS release and package manager with a committed lockfile.
-- PostgreSQL and Redis, either local or started using Docker Compose.
-- Git and optional Docker for local dependencies and isolated test fixtures.
-- At least one authorized LLM provider credential for explicitly enabled live-model tests; mocked tests should not require one.
+- Python from `.python-version` with `uv`, and Node.js from `.node-version` with npm.
+- PostgreSQL and Redis. The local Compose file provides PostgreSQL 18 and Redis 8 on loopback.
 
-Choose exact runtime versions when scaffolding, document them in version files, and verify compatibility with the selected dependencies.
-
-### 22.2 Intended setup
+### 22.2 Local setup
 
 ```bash
-# From the root of the actual EvalForge repository, after scaffolding:
 cp .env.example .env
-uv sync
+uv sync --locked
 npm --prefix frontend ci
-docker compose up -d postgres redis
+docker compose up -d --wait
+uv run --locked alembic upgrade head
 ```
 
-Configure development-only credentials and database URLs, then run the migration command from the directory containing the actual Alembic configuration:
+For an existing PostgreSQL or Redis instance, set `DATABASE_URL` and `REDIS_URL` in `.env` and skip the Compose command. Use a dedicated local database for the migration and tests.
 
-```bash
-# Example, assuming Alembic is configured at the repository root:
-uv run alembic upgrade head
-```
-
-Example local service commands, subject to the final package and worker names:
+Start the services in separate terminals from the repository root.
 
 ```bash
 # Terminal 1: API
-uv run uvicorn backend.app.main:app --reload --port 8000
+uv run --locked uvicorn backend.app.main:load_app --factory --reload --port 8000 --no-access-log
 
 # Terminal 2: worker
-uv run celery -A backend.app.workers.celery_app worker --loglevel=info
+uv run --locked celery -A backend.app.workers.celery_app:app worker --pool=solo --loglevel=INFO
 
 # Terminal 3: frontend
 npm --prefix frontend run dev
 ```
 
-The intended frontend address is `http://localhost:3000`, with API on `http://localhost:8000` and generated OpenAPI docs on `/docs` in development when enabled. Never expose development documentation, debugger, or database ports publicly without appropriate controls.
+Open `http://localhost:3000` to create and list projects. API docs are at `http://127.0.0.1:8000/docs`. Use `/health/live` to check the API process and `/health/ready` to check the migrated database and Redis.
 
-For storage-constrained development, run PostgreSQL and Redis as managed development services or local installations instead of downloading unnecessary container images. Keep disposable evaluation artifacts out of the repository and enforce local retention limits.
+### 22.3 Development access and verification
 
-### 22.3 Environment variables
+Generate a development credential and put the resulting line in `.env` in place of the empty `DEV_ORGANIZATION_TOKENS` setting.
 
-Illustrative `.env.example`:
+```bash
+uv run --locked python - <<'PY'
+import json
+from secrets import token_urlsafe
+from uuid import uuid4
 
-```dotenv
-APP_ENV=development
-API_PORT=8000
-DATABASE_URL=postgresql+asyncpg://evalforge:CHANGE_ME@localhost:5432/evalforge
-REDIS_URL=redis://localhost:6379/0
-FRONTEND_ORIGIN=http://localhost:3000
-
-# Identity provider configuration
-OIDC_ISSUER_URL=
-OIDC_AUDIENCE=
-
-# Development-only provider credentials (optional)
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
-GEMINI_API_KEY=
-GROQ_API_KEY=
-
-# Model policy
-EVALFORGE_INTERNAL_MODEL=
-EVALFORGE_TARGET_FALLBACK_ENABLED=false
-EVALFORGE_LIVE_MODEL_TESTS=false
-EVALFORGE_MAX_CONCURRENCY=5
-EVALFORGE_MAX_RUN_COST_USD=5
-
-# Evidence storage
-ARTIFACT_STORAGE_BACKEND=local
-ARTIFACT_STORAGE_PATH=./.local/artifacts
-ARTIFACT_RETENTION_DAYS=30
-
-# Observability
-OTEL_EXPORTER_OTLP_ENDPOINT=
-LOG_LEVEL=INFO
+print("DEV_ORGANIZATION_TOKENS=" + json.dumps({str(uuid4()): token_urlsafe()}))
+PY
 ```
 
-These are proposed application settings, not a guarantee that every provider recognizes the same environment variable name. Map credentials explicitly in the gateway. Production credentials should come from a secret manager, with references scoped to the appropriate organization. Never put API keys in frontend environment variables or commit `.env`.
+Restart the API after changing `.env` and enter the token value in the project UI. To test another organization, add a second UUID and token to the JSON object. The API derives the organization from the bearer token. Development tokens are accepted in development and test environments. Production identity integration is planned.
+
+Run the checks against dedicated test instances. The tests use synthetic project data and the mock model gateway, so provider credentials are unnecessary.
+
+```bash
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy backend/app
+uv run --locked alembic check
+EVALFORGE_INTEGRATION=1 uv run --locked pytest
+npm --prefix frontend run lint
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+```
+
+For a worker smoke check while the worker is running, submit its deterministic arithmetic fixture.
+
+```bash
+uv run --locked python - <<'PY'
+from backend.app.workers.celery_app import app
+
+result = app.send_task("evalforge.run_fixture", args=["arithmetic"])
+print(result.get(timeout=10))
+PY
+```
 
 ### 22.4 First intended evaluation
 
@@ -1622,10 +1608,10 @@ The development order prioritizes working evaluation infrastructure before advan
 
 ### Phase 0: Project foundation
 
-- [ ] Create repository, application scaffold, lockfiles, development configuration, and CI.
-- [ ] Define core domain schemas, migrations, authentication boundary, and test fixtures.
-- [ ] Establish error contracts, structured logging, secret handling, and project conventions.
-- [ ] Implement a mock target and mock model gateway for repeatable tests.
+- [x] Create repository, application scaffold, lockfiles, development configuration, and CI.
+- [x] Define core domain schemas, migrations, authentication boundary, and test fixtures.
+- [x] Establish error contracts, structured logging, secret handling, and project conventions.
+- [x] Implement a mock target and mock model gateway for repeatable tests.
 
 **Exit criterion:** A developer can start the scaffold, execute automated tests without external API keys, and verify basic project persistence and authorization.
 

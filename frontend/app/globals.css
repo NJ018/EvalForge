@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light;
+  color: #202625;
+  background: #f3f6f4;
+  font-family: system-ui, sans-serif;
+  --border: #d6ded8;
+  --accent: #156149;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.frame { width: min(100% - 2.5rem, 66rem); margin-inline: auto; }
+.site-header { border-bottom: 1px solid var(--border); background: #fff; padding-block: 1rem; }
+.brand { color: inherit; font-size: 1.15rem; font-weight: 750; text-decoration: none; }
+main { padding-block: clamp(2rem, 7vw, 4.5rem); }
+h1 { margin: 0 0 1.5rem; font-size: clamp(2rem, 6vw, 3.25rem); letter-spacing: -0.045em; }
+h2 { margin: 0; font-size: 1.175rem; }
+h3 { margin: 0; font-size: 1rem; }
+p { line-height: 1.5; }
+.panel { border: 1px solid var(--border); border-radius: 0.75rem; background: #fff; padding: 1.25rem; min-width: 0; }
+.panel-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; }
+.connect { max-width: 27rem; }
+.project-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1rem; align-items: start; }
+form { display: flex; flex-direction: column; gap: 0.75rem; }
+form h2 { margin-bottom: 0.25rem; }
+label { font-size: 0.875rem; font-weight: 650; }
+input, textarea { border: 1px solid #a5b4ac; border-radius: 0.5rem; font: inherit; padding: 0.65rem; width: 100%; }
+textarea { resize: vertical; }
+button { align-self: flex-start; border: 1px solid transparent; border-radius: 0.5rem; background: var(--accent); color: #fff; padding: 0.6rem 0.95rem; font: inherit; font-weight: 650; cursor: pointer; }
+button.secondary { background: #fff; border-color: var(--border); color: var(--accent); }
+button:disabled { opacity: 0.65; cursor: wait; }
+a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.alert { border: 1px solid #e2aaa5; border-radius: 0.5rem; background: #fff2f0; color: #8b231a; padding: 0.75rem; }
+.empty { color: #4e6157; }
+.projects { margin: 0.75rem 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.projects li { border-top: 1px solid var(--border); padding-block: 0.85rem; }
+.projects p { margin: 0.25rem 0 0; color: #4e6157; }
+
+@media (max-width: 44rem) {
+  .project-grid { grid-template-columns: 1fr; }
+}
