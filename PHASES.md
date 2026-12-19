@@ -1,0 +1,109 @@
+# EvalForge implementation phases
+
+Start with a local evaluation that runs from dataset import through case results. Expand to RAG and agent evidence after the core runner, grading, and comparison workflows are reliable. Advance when the current phase meets its exit checks. The [README](README.md) contains the architecture, proposed contracts, and product requirements.
+
+## Phase 0 — Project foundation
+
+**Deliverable** · A local development environment with a working API, worker, web app, and mock model gateway.
+
+- [ ] Scaffold FastAPI and Next.js, pin supported runtime versions, commit dependency lockfiles, and document setup with PostgreSQL and Redis.
+- [ ] Add health endpoints, an initial database migration, project persistence, and an organization-scoped authorization boundary.
+- [ ] Define shared API errors, validated environment settings, structured logs, secret references, and deterministic model and target fixtures.
+- [ ] Set up CI for linting, type checks, migrations, and tests using mock services where external credentials would otherwise be required.
+
+**Exit checks**
+
+- A developer can start the API, worker, and UI from a fresh checkout and run automated checks without provider credentials.
+- A project survives a service restart, and a second organization cannot read it.
+
+## Phase 1 — Core LLM evaluation (MVP)
+
+### 1A — First end-to-end evaluation
+
+**Deliverable** · A developer can import five synthetic cases, run them asynchronously, and inspect each result in the browser.
+
+- [ ] Register a direct-model target with an immutable revision and import JSONL into a versioned dataset with stable case IDs.
+- [ ] Implement the internal model gateway interface with a deterministic mock and a LiteLLM SDK adapter. Record requested and reported model IDs when available. Keep fallback disabled for strict target runs.
+- [ ] Add one deterministic grader and one rubric-based LLM judge with schema-validated output. Persist grading failures and missing evidence explicitly.
+- [ ] Freeze a run manifest at submission. Queue the job transactionally or reconcile enqueue failures from durable run records. Persist execution status, attempts, grades, and case results in PostgreSQL.
+- [ ] Build a run detail page with progress, expected behavior, actual output, grading reasons, and errors.
+
+**Exit checks**
+
+- The five-case fixture runs in CI without provider credentials and reports the expected pass, fail, and error outcomes.
+- The same frozen plan can be run again with a new run ID and the original target, dataset, and grader versions.
+
+### 1B — Baseline comparison and MVP reliability
+
+**Deliverable** · A developer can evaluate an authorized model or HTTP target, compare it against a baseline, and inspect the evidence behind the release verdict.
+
+- [ ] Add the model registry and configured HTTP targets with approved destinations, request mapping, and explicit timeouts.
+- [ ] Add bounded retries, independent repeats, cancellation, worker recovery, and duplicate-delivery handling. Retry side-effectful calls only when the target supports safe idempotency.
+- [ ] Track latency, usage, estimated costs, and run budgets. Display unknown values as unavailable and stop scheduling new work when budget is exhausted.
+- [ ] Add baseline comparison, basic trace display, and result export. Check dataset, grader, and execution-policy compatibility before comparing runs.
+- [ ] Implement release gates for required grading coverage and critical cases. Display execution status separately from the release verdict.
+- [ ] Add the Evaluation Planner, Dataset Generator, and Dataset Validator after the manual workflow works. Keep generated plans and cases reviewable before use.
+
+**Exit checks**
+
+- Complete an evaluation against an authorized model or HTTP target using test data, then run a second target revision on the same frozen dataset and inspect changed cases. The [Saathi example](README.md#28-example-evaluating-saathi) describes a candidate integration.
+- Verify that a critical failure, missing required grade, or incomplete run blocks a passing release verdict. Test cancellation, duplicate job delivery, strict model routing, and cross-organization access.
+
+## Phase 2 — RAG, agents, and safety evaluation
+
+**Depends on** · Versioned runs, case results, and evidence access from Phase 1.
+
+- [ ] Add versioned trace ingestion for retrieval, tools, and state changes. Validate event ownership and redact sensitive fields before storing evidence.
+- [ ] Implement labeled retrieval metrics and grounding checks. Report unavailable metrics when rankings, labels, or source evidence are missing.
+- [ ] Add trajectory checks for tool selection, required confirmations, and verified outcomes. Support multiple valid action sequences where the task allows them.
+- [ ] Add defensive regression cases with synthetic data and mock tools to verify data isolation, required confirmations, and expected refusal behavior.
+- [ ] Expand the evidence explorer so reviewers can associate a grade with retrieved context, tool events, or verified state changes.
+
+**Exit checks**
+
+- A labeled RAG fixture distinguishes missing retrieval evidence from an answer that ignores available evidence.
+- An agent fixture distinguishes a claim of success from a verified state change, and the same checks handle incomplete traces explicitly.
+- Authorization tests confirm that trace ingestion and retrieval are scoped to the owning organization.
+
+## Phase 3 — Failure analysis, reporting, and CI gates
+
+**Depends on** · Compatible run comparisons and case-level evidence.
+
+- [ ] Define a failure taxonomy that covers dataset, target, retrieval, tool, grading, and infrastructure failures.
+- [ ] Group related failures and link each finding to case or trace evidence. Label inferred causes as hypotheses and propose a follow-up experiment where the evidence supports one.
+- [ ] Build reports from stored metrics and comparisons, add sanitized exports, and let reviewers turn confirmed failures into draft regression cases.
+- [ ] Add a CI-friendly API or CLI workflow for submitting a run, polling its status, and returning distinct outcomes for a passed gate, a failed gate, and an operational error.
+
+**Exit checks**
+
+- A known regression appears in the comparison, links to its case evidence, and produces a report whose counts match the stored results.
+- CI blocks release when the evaluation fails a gate or cannot complete.
+
+## Phase 4 — Judge calibration and prompt optimization
+
+**Depends on** · Versioned rubrics and judges, human-reviewed examples, and repeatable baseline comparisons.
+
+- [ ] Store calibration labels and measure judge agreement with human reviewers. Surface disagreements and check pairwise position bias with swapped answer order.
+- [ ] Generate a bounded set of prompt candidates tied to observed failures. Preserve target constraints and show reviewers the prompt diffs.
+- [ ] Evaluate candidates on development cases and enforce iteration and spending limits. Freeze the selected candidate before comparing it with the baseline on the held-out set.
+- [ ] Record the evidence behind candidate selection and require human approval before applying a prompt change to a customer system.
+
+**Exit checks**
+
+- A judge or rubric revision can be compared against human labels with reproducible agreement metrics.
+- A candidate completes the held-out comparison with no held-out references available during candidate generation or selection. Reviewers can inspect quality, cost, latency, and regressions before approval.
+
+## Phase 5 — Production hardening and extensions
+
+**Depends on** · The workflows included in the intended launch scope have passed their acceptance checks.
+
+- [ ] Validate tenant isolation, quotas, retention and deletion, audit logging, and credential rotation for the intended deployment.
+- [ ] Exercise worker termination, queue duplication, provider failures, cancellation, and realistic evaluation concurrency in staging.
+- [ ] Test backup restoration and migration recovery. Configure health checks, operational alerts, and runbooks for failed jobs and provider outages.
+- [ ] Review licensing, privacy, billing, and support requirements for a public launch.
+- [ ] Consider coding-agent artifact evaluation after sandbox isolation has been validated. Evaluate a dedicated gateway proxy and additional integrations when demand justifies them.
+
+**Exit checks**
+
+- Staging demonstrates restore and worker recovery, tenant isolation, and enforcement of launch-scope limits with realistic fixtures.
+- The launch scope, operational limits, and deferred extensions are documented.
