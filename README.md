@@ -11,7 +11,7 @@
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status:** The Phase 0 scaffold includes the local API, worker, project UI, and deterministic fixtures. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md). The evaluation, provider, and advanced features described below are design contracts.
+> **Project status:** Phase 1A supports versioned datasets and direct-model targets, background evaluation, and case results with frozen reruns. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
 
 ---
 
@@ -1374,11 +1374,13 @@ Start the services in separate terminals from the repository root.
 uv run --locked uvicorn backend.app.main:load_app --factory --reload --port 8000 --no-access-log
 
 # Terminal 2: worker
-uv run --locked celery -A backend.app.workers.celery_app:app worker --pool=solo --loglevel=INFO
+uv run --locked celery -A backend.app.workers.celery_app:app worker --pool=solo --beat --loglevel=INFO
 
 # Terminal 3: frontend
 npm --prefix frontend run dev
 ```
+
+Run one Beat scheduler per local environment. It wakes the worker to claim queued evaluations from PostgreSQL. Queued evaluations survive broker downtime.
 
 Open `http://localhost:3000` to create and list projects. API docs are at `http://127.0.0.1:8000/docs`. Use `/health/live` to check the API process and `/health/ready` to check the migrated database and Redis.
 
@@ -1422,15 +1424,18 @@ print(result.get(timeout=10))
 PY
 ```
 
-### 22.4 First intended evaluation
+### 22.4 Run the five-case evaluation
 
-1. Start the API, worker, database, queue, and frontend.
-2. Create a project and configure a test target or a mocked provider.
-3. Import a small synthetic dataset with known expected behavior.
-4. Configure at least one deterministic grader and optionally a rubric judge.
-5. Review cost and execution settings; submit a run.
-6. Inspect case results, trace evidence, and the release verdict.
-7. Change a target revision, repeat the same evaluation, and compare runs.
+1. Connect with your development token, create a project, and open it.
+2. Register a direct-model target using `mock/fixture-v1`.
+3. In **Import dataset**, enter a name and select **Load five-case example**, then select **Import dataset version**. The [JSONL fixture](frontend/public/fixtures/five-cases.jsonl) also works as a file upload. Supply a stable `id` for each case and keep it when importing a new version of the same case.
+4. Review the selected target revision, dataset version, and mock rubric judge. Select **Queue evaluation**.
+5. The run page shows one pass, one fail, and three errors. The errors represent a missing mock target response, missing reference evidence, and invalid judge output.
+6. Select **Rerun frozen plan** to queue a new run with the original target revision, dataset version, grader versions, and rubric.
+
+### 22.5 Optional provider setup
+
+For authorized live model calls, install the locked SDK with `uv sync --locked --extra live`. Configure `LIVE_MODEL_KEYS` in the local environment used by the API and worker. It maps organization UUIDs to objects keyed by full `openai/<model>` or `anthropic/<model>` identifiers with the corresponding API keys as values. Restart the API and use `uv run --locked --extra live` for the worker command. The project UI offers the models configured for its organization. Provider model aliases may resolve to different snapshots over time. The result records the requested model and the reported model when the provider supplies one.
 
 ## 23. Security and privacy
 

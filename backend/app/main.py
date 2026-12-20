@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
-from backend.app.api import health, projects
+from backend.app.api import evaluations, health, projects
 from backend.app.core.config import Settings
 from backend.app.core.errors import (
     ApiError,
@@ -89,6 +89,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(projects.router)
+    app.include_router(evaluations.router)
     return app
 
 

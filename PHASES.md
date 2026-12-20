@@ -34,11 +34,11 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Deliverable** · A developer can import five synthetic cases, run them asynchronously, and inspect each result in the browser.
 
-- [ ] Register a direct-model target with an immutable revision and import JSONL into a versioned dataset with stable case IDs.
-- [ ] Implement the internal model gateway interface with a deterministic mock and a LiteLLM SDK adapter. Record requested and reported model IDs when available. Keep fallback disabled for strict target runs.
-- [ ] Add one deterministic grader and the rubric-based LLM Judge with schema-validated output. Persist grading failures and missing evidence explicitly.
-- [ ] Freeze a run manifest at submission. Queue the job transactionally or reconcile enqueue failures from durable run records. Persist execution status, attempts, grades, and case results in PostgreSQL.
-- [ ] Build a run detail page with progress, expected behavior, actual output, grading reasons, and errors.
+- [x] Register a direct-model target with an immutable revision and import JSONL into a versioned dataset with stable case IDs.
+- [x] Implement the internal model gateway interface with a deterministic mock and a LiteLLM SDK adapter. Record requested and reported model IDs when available. Keep fallback disabled for strict target runs.
+- [x] Add one deterministic grader and the rubric-based LLM Judge with schema-validated output. Persist grading failures and missing evidence explicitly.
+- [x] Freeze a run manifest at submission. Queue the job transactionally or reconcile enqueue failures from durable run records. Persist execution status, attempts, grades, and case results in PostgreSQL.
+- [x] Build a run detail page with progress, expected behavior, actual output, grading reasons, and errors.
 
 **Exit checks**
 

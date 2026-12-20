@@ -20,6 +20,9 @@ dev = [
     "ruff>=0.15,<1",
 ]
 
+[project.optional-dependencies]
+live = ["litellm-core==1.112.9"]
+
 [tool.uv]
 package = false
 

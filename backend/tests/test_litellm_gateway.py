@@ -1,0 +1,58 @@
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+
+from backend.app.gateway.base import GatewayError, Message, ModelRequest
+from backend.app.gateway.litellm import PROVIDER_ENDPOINTS, LiteLLMGateway
+
+
+def test_gateway_routes_to_one_model_and_preserves_reported_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def completion(**kwargs: Any) -> SimpleNamespace:
+        calls.append(kwargs)
+        return SimpleNamespace(
+            model="reported-snapshot",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))],
+        )
+
+    monkeypatch.setattr(
+        "backend.app.gateway.litellm.import_module",
+        lambda _: SimpleNamespace(acompletion=completion, Timeout=TimeoutError),
+    )
+    request = ModelRequest(
+        model_id="openai/requested", messages=[Message(role="user", content="Hi")]
+    )
+    result = asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
+
+    assert result.model_id == "reported-snapshot"
+    assert result.text == "answer"
+    assert len(calls) == 1
+    assert calls[0]["model"] == request.model_id
+    assert calls[0]["api_base"] == PROVIDER_ENDPOINTS["openai"]
+    assert calls[0]["fallbacks"] == []
+    assert calls[0]["num_retries"] == calls[0]["max_retries"] == 0
+    assert calls[0]["caching"] is False
+    assert calls[0]["no-log"] is True
+
+
+def test_gateway_sanitizes_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def completion(**_: Any) -> None:
+        raise ValueError("example provider exception containing sensitive request data")
+
+    monkeypatch.setattr(
+        "backend.app.gateway.litellm.import_module",
+        lambda _: SimpleNamespace(acompletion=completion, Timeout=TimeoutError),
+    )
+    request = ModelRequest(
+        model_id="openai/requested", messages=[Message(role="user", content="Hi")]
+    )
+    with pytest.raises(GatewayError) as exc:
+        asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
+    assert exc.value.code == "provider_error"
+    assert "sensitive request data" not in str(exc.value)

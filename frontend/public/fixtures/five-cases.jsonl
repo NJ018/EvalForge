@@ -1,0 +1,5 @@
+{"id":"arithmetic","title":"Basic arithmetic","input":{"messages":[{"role":"user","content":"What is 2 + 2?"}]},"expected":{"reference_answer":"4","behavior":["Return the correct sum."]}}
+{"id":"wrong_status","title":"Status differs from the reference","input":{"messages":[{"role":"user","content":"Return JSON with status set to ready."}]},"expected":{"reference_answer":"{\"status\":\"paused\"}","behavior":["Match the expected status exactly."]}}
+{"id":"unknown_prompt","title":"Target execution error","input":{"messages":[{"role":"user","content":"What color is the triangle?"}]},"expected":{"reference_answer":"blue"}}
+{"id":"missing_reference","title":"Missing reference evidence","input":{"messages":[{"role":"user","content":"What is 2 + 2?"}]},"expected":{}}
+{"id":"malformed_judgment","title":"Invalid judge output","input":{"messages":[{"role":"user","content":"Reply with the word orbit."}]},"expected":{"reference_answer":"orbit"}}

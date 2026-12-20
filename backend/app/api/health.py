@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from backend.app.core.errors import ApiError
-from backend.app.db.models import Project
+from backend.app.db.models import EvaluationRun
 
 router = APIRouter(prefix="/health", tags=["health"])
 
@@ -26,7 +26,7 @@ async def ready(request: Request) -> dict[str, Literal["ready"]]:
     try:
         async with timeout(3):
             async with engine.connect() as connection:
-                await connection.execute(select(Project.id).limit(1))
+                await connection.execute(select(EvaluationRun.id).limit(1))
             await redis.ping()
     except (SQLAlchemyError, RedisError, OSError, TimeoutError) as exc:
         raise ApiError(503, "service_unavailable", "A required service is unavailable.") from exc

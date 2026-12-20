@@ -1,0 +1,229 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
+
+from backend.app.core.errors import ApiError
+from backend.app.gateway.base import Message
+
+EXACT_MATCH: Literal["exact_match.v1"] = "exact_match.v1"
+RUBRIC_JUDGE: Literal["rubric_judge.v1"] = "rubric_judge.v1"
+MAX_CASES = 100
+MAX_JSONL_BYTES = 256_000
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+ModelId = Annotated[str, StringConstraints(min_length=1, max_length=180)]
+RunStatus = Literal["queued", "running", "completed", "failed"]
+CaseStatus = Literal["pending", "running", "pass", "fail", "error"]
+AttemptStatus = Literal["running", "succeeded", "error"]
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TargetRevisionCreate(StrictModel):
+    model_id: ModelId
+
+
+class TargetCreate(TargetRevisionCreate):
+    name: Name
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_db_text(value)
+
+
+class DatasetImport(StrictModel):
+    jsonl: str = Field(min_length=1, max_length=MAX_JSONL_BYTES)
+
+
+class DatasetCreate(DatasetImport):
+    name: Name
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        return validate_db_text(value)
+
+
+class CaseInput(StrictModel):
+    messages: list[Message] = Field(min_length=1, max_length=20)
+
+
+class Expected(StrictModel):
+    reference_answer: str | None = Field(default=None, max_length=8_000)
+    behavior: list[Annotated[str, StringConstraints(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=8
+    )
+
+
+class DatasetCase(StrictModel):
+    id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")]
+    title: Name
+    input: CaseInput
+    expected: Expected
+
+
+def validate_db_text(value: str) -> str:
+    if "\0" in value:
+        raise ValueError("Text cannot contain a null character")
+    value.encode("utf-8")
+    return value
+
+
+def parse_dataset(jsonl: str) -> list[DatasetCase]:
+    try:
+        size = len(jsonl.encode("utf-8"))
+    except UnicodeError:
+        raise ApiError(422, "invalid_jsonl", "JSONL must be valid UTF-8 text.") from None
+    if size > MAX_JSONL_BYTES:
+        raise ApiError(422, "dataset_too_large", "JSONL exceeds the 256 KB limit.")
+
+    cases: list[DatasetCase] = []
+    ids: set[str] = set()
+    for line_number, line in enumerate(jsonl.split("\n"), start=1):
+        if not line.strip():
+            continue
+        if len(cases) >= MAX_CASES:
+            raise ApiError(422, "dataset_too_large", "A dataset version can have up to 100 cases.")
+        try:
+            case = DatasetCase.model_validate_json(line)
+            validate_db_text(case.title)
+            validate_db_text(case.expected.reference_answer or "")
+            for behavior in case.expected.behavior:
+                validate_db_text(behavior)
+        except ValidationError, ValueError:
+            raise ApiError(
+                422, "invalid_jsonl", f"Line {line_number} must be a valid dataset case."
+            ) from None
+        if case.id in ids:
+            raise ApiError(422, "duplicate_case_id", f"Line {line_number} repeats a case ID.")
+        ids.add(case.id)
+        cases.append(case)
+
+    if not cases:
+        raise ApiError(422, "empty_dataset", "Import at least one case.")
+    return cases
+
+
+class TargetSnapshot(BaseModel):
+    target_id: UUID
+    revision_id: UUID
+    name: str
+    version: int
+    model_id: str
+
+
+class DatasetSnapshot(BaseModel):
+    dataset_id: UUID
+    version_id: UUID
+    name: str
+    version: int
+    case_count: int
+
+
+class JudgeConfig(StrictModel):
+    model_id: ModelId
+    rubric: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    pass_threshold: float = Field(default=0.7, ge=0, le=1)
+
+    @field_validator("rubric")
+    @classmethod
+    def validate_rubric(cls, value: str) -> str:
+        return validate_db_text(value)
+
+
+class RunCreate(StrictModel):
+    target_revision_id: UUID
+    dataset_version_id: UUID
+    judge: JudgeConfig | None = None
+
+
+class ExecutionPolicy(BaseModel):
+    timeout_seconds: int = Field(default=30, ge=1, le=60)
+    max_attempts: Literal[1] = 1
+    fallback_enabled: Literal[False] = False
+    cache_enabled: Literal[False] = False
+    max_output_tokens: int = Field(default=1024, ge=1, le=4096)
+
+
+class RunManifest(BaseModel):
+    version: Literal[1] = 1
+    target: TargetSnapshot
+    dataset: DatasetSnapshot
+    deterministic_grader: Literal["exact_match.v1"] = EXACT_MATCH
+    judge_grader: Literal["rubric_judge.v1"] | None = None
+    judge: JudgeConfig | None = None
+    execution: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
+
+
+class ErrorInfo(BaseModel):
+    code: str
+    message: str
+
+
+class Grade(BaseModel):
+    grader_version_id: str
+    status: Literal["graded", "insufficient_evidence", "grader_error"]
+    score: float | None = None
+    passed: bool | None = None
+    reason: str
+    evidence: str | None = None
+    requested_model_id: str | None = None
+    reported_model_id: str | None = None
+    error: ErrorInfo | None = None
+
+
+class AttemptRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    number: int
+    status: AttemptStatus
+    requested_model_id: str
+    reported_model_id: str | None
+    output: str | None
+    error: ErrorInfo | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class CaseRead(BaseModel):
+    case: DatasetCase
+    status: CaseStatus
+    grades: list[Grade]
+    attempt: AttemptRead | None
+
+
+class RunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    status: RunStatus
+    manifest: RunManifest
+    rerun_of_id: UUID | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    error: ErrorInfo | None
+
+
+class RunDetail(RunRead):
+    cases: list[CaseRead]
+
+
+class EvaluationCatalog(BaseModel):
+    model_ids: list[str]
+    targets: list[TargetSnapshot]
+    datasets: list[DatasetSnapshot]
+    runs: list[RunRead]

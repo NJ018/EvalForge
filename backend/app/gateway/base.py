@@ -1,24 +1,43 @@
 from typing import Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.app.core.config import SecretReference
 
 
 class Message(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: Literal["system", "user", "assistant"]
-    content: str
+    content: str = Field(min_length=1, max_length=64_000)
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        if "\0" in value:
+            raise ValueError("Message content cannot contain a null character")
+        value.encode("utf-8")
+        return value
 
 
 class ModelRequest(BaseModel):
     model_id: str
     messages: list[Message]
     secret_ref: SecretReference | None = None
+    response_format: type[BaseModel] | None = None
+    timeout_seconds: int = 30
+    max_output_tokens: int = 1024
 
 
 class ModelResponse(BaseModel):
-    model_id: str
-    text: str
+    model_id: str | None
+    text: str | None
+
+
+class GatewayError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ModelGateway(Protocol):

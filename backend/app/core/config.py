@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     redis_url: SecretStr
     frontend_origin: HttpUrl = HttpUrl("http://localhost:3000")
     dev_organization_tokens: dict[UUID, SecretStr] = {}
+    live_model_keys: dict[UUID, dict[str, SecretStr]] = {}
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @model_validator(mode="after")
@@ -54,6 +55,12 @@ class Settings(BaseSettings):
             raise ValueError("Development tokens must be 24 to 128 URL-safe characters")
         if len(tokens) != len(set(tokens)):
             raise ValueError("Development tokens must be unique across organizations")
+        for models in self.live_model_keys.values():
+            for model, key in models.items():
+                if not fullmatch(r"(openai|anthropic)/[A-Za-z0-9][A-Za-z0-9._-]{0,149}", model):
+                    raise ValueError("Live models must use an OpenAI or Anthropic chat model ID")
+                if not key.get_secret_value().strip():
+                    raise ValueError("Live models require a provider key")
         return self
 
 
