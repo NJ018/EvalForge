@@ -7,7 +7,7 @@ import type { ChangeEvent, FormEvent } from "react";
 import { AccessForm, useAccess } from "../../access";
 import type { Project } from "../../access";
 import { errorMessage, post, request } from "../../api";
-import type { Catalog, Dataset, Run, Target } from "../../evaluation-types";
+import type { Catalog, Dataset, HttpTargetOptions, Run, Target } from "../../evaluation-types";
 
 const sampleRubric = "Award full credit when the response matches the reference answer. Abstain when the reference is missing.";
 const samplePath = "/fixtures/five-cases.jsonl";
@@ -34,6 +34,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [targetId, setTargetId] = useState("");
+  const [targetType, setTargetType] = useState<"model" | "http">("model");
   const [datasetId, setDatasetId] = useState("");
   const [targetRevision, setTargetRevision] = useState("");
   const [datasetVersion, setDatasetVersion] = useState("");
@@ -41,6 +42,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   const [rubric, setRubric] = useState("");
   const [useJudge, setUseJudge] = useState(false);
   const [judgeModel, setJudgeModel] = useState("");
+  const judgeModels = catalog?.models.filter((model) => model.supports_structured_output) ?? [];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,11 +71,17 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     void perform(async () => {
-      const model_id = form.get("model");
+      const options = targetType === "http" ? { http: {
+        endpoint_id: String(form.get("endpoint")),
+        messages_field: String(form.get("messages-field")),
+        case_id_field: String(form.get("case-id-field")) || null,
+        response_path: String(form.get("response-path")),
+        timeout_seconds: Number(form.get("http-timeout")),
+      } satisfies HttpTargetOptions } : { model_id: form.get("model") };
       const revised = await post<Target>(
         targetId ? `/targets/${targetId}/revisions` : `${projectPath}/targets`,
         token,
-        targetId ? { model_id } : { model_id, name: form.get("name") },
+        targetId ? options : { ...options, name: form.get("name") },
       );
       setCatalog((current) => current && { ...current, targets: [revised, ...current.targets] });
       setTargetRevision(revised.revision_id);
@@ -125,7 +133,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
         target_revision_id: targetRevision,
         dataset_version_id: datasetVersion,
         judge: useJudge ? {
-          model_id: judgeModel || catalog?.model_ids[0],
+          model_id: judgeModel || judgeModels[0]?.id,
           rubric,
           pass_threshold: Number(form.get("threshold")),
         } : null,
@@ -135,6 +143,8 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   }
 
   if (!catalog) return error ? <p className="alert" role="alert">{error}</p> : <p>Loading project…</p>;
+  const latestTarget = catalog.targets.find((item) => item.target_id === targetId);
+  const http = latestTarget?.http;
 
   return (
     <div className="evaluation-stack">
@@ -143,9 +153,13 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
       {notice && <p className="notice" role="status">{notice}</p>}
       <div className="evaluation-grid">
         <form className="panel" onSubmit={saveTarget}>
-          <h2>Direct-model target</h2>
+          <h2>Evaluation target</h2>
           <label htmlFor="target">Target</label>
-          <select id="target" value={targetId} onChange={(event) => setTargetId(event.target.value)}>
+          <select id="target" value={targetId} onChange={(event) => {
+            const id = event.target.value;
+            setTargetId(id);
+            setTargetType(catalog.targets.find((item) => item.target_id === id)?.http ? "http" : "model");
+          }}>
             <option value="">New target</option>
             {Array.from(new Map(catalog.targets.map((item) => [item.target_id, item.name]))).map(
               ([id, name]) => <option key={id} value={id}>{name}</option>,
@@ -155,11 +169,35 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
             <label htmlFor="target-name">Target name</label>
             <input id="target-name" name="name" maxLength={120} required />
           </>}
-          <label htmlFor="target-model">Model</label>
-          <select id="target-model" name="model">
-            {catalog.model_ids.map((id) => <option key={id}>{id}</option>)}
+          <label htmlFor="target-type">Target type</label>
+          <select id="target-type" value={targetType} onChange={(event) => setTargetType(event.target.value === "http" ? "http" : "model")}>
+            <option value="model">Direct model</option>
+            <option value="http" disabled={catalog.http_endpoint_ids.length === 0 && !http}>HTTP endpoint</option>
           </select>
-          <button disabled={busy}>{targetId ? "Save target revision" : "Register target"}</button>
+          {targetType === "model" ? <div className="target-fields" key={`model-${targetId}`}>
+            <label htmlFor="target-model">Model</label>
+            <select id="target-model" name="model" defaultValue={latestTarget?.model_id ?? undefined}>
+              {catalog.models.map((model) => <option key={model.id} value={model.id}>{model.display_name ?? model.id}</option>)}
+            </select>
+          </div> : <div className="target-fields" key={`http-${targetId}`}>
+            <label htmlFor="target-endpoint">Approved endpoint</label>
+            <select id="target-endpoint" name="endpoint"
+              defaultValue={http && catalog.http_endpoint_ids.includes(http.endpoint_id) ? http.endpoint_id : ""} required>
+              <option value="">Select an approved endpoint</option>
+              {catalog.http_endpoint_ids.map((id) => <option key={id}>{id}</option>)}
+            </select>
+            <label htmlFor="messages-field">Messages field</label>
+            <input id="messages-field" name="messages-field" defaultValue={http?.messages_field ?? "messages"} maxLength={64} required />
+            <label htmlFor="case-id-field">Case ID field (optional)</label>
+            <input id="case-id-field" name="case-id-field" defaultValue={http?.case_id_field ?? ""} maxLength={64} />
+            <label htmlFor="response-path">Response path</label>
+            <input id="response-path" name="response-path" defaultValue={http?.response_path ?? "response"} maxLength={200} required />
+            <label htmlFor="http-timeout">Timeout in seconds</label>
+            <input id="http-timeout" name="http-timeout" type="number" min="1" max="60" defaultValue={http?.timeout_seconds ?? 30} required />
+          </div>}
+          <button disabled={busy || (targetType === "http" && !catalog.http_endpoint_ids.length)}>
+            {targetId ? "Save target revision" : "Register target"}
+          </button>
         </form>
         <form className="panel" onSubmit={importDataset}>
           <h2>Import dataset</h2>
@@ -195,7 +233,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
           <select id="revision" value={targetRevision} required onChange={(event) => setTargetRevision(event.target.value)}>
             <option value="">Select a target revision</option>
             {catalog.targets.map((item) => <option key={item.revision_id} value={item.revision_id}>
-              {item.name} · v{item.version} · {item.model_id}
+              {item.name} · v{item.version} · {item.model_id ?? item.http?.endpoint_id}
             </option>)}
           </select>
           <label htmlFor="version">Dataset version</label>
@@ -212,8 +250,8 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
           </label>
           {useJudge && <>
             <label htmlFor="judge-model">Judge model</label>
-            <select id="judge-model" value={judgeModel || catalog.model_ids[0]} onChange={(event) => setJudgeModel(event.target.value)}>
-              {catalog.model_ids.map((id) => <option key={id}>{id}</option>)}
+            <select id="judge-model" value={judgeModel || judgeModels[0]?.id} onChange={(event) => setJudgeModel(event.target.value)}>
+              {judgeModels.map((model) => <option key={model.id} value={model.id}>{model.display_name ?? model.id}</option>)}
             </select>
             <label htmlFor="rubric">Rubric</label>
             <textarea id="rubric" rows={3} maxLength={4000} value={rubric}

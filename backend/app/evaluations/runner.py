@@ -8,6 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.core.config import Settings
 from backend.app.db.models import CaseAttempt, DatasetVersion, EvaluationRun, Project, RunCase
 from backend.app.evaluations.grading import exact_match, grade_with_judge
+from backend.app.evaluations.http_target import (
+    HttpTargetError,
+    HttpTargetResponse,
+    execute_http_target,
+)
 from backend.app.evaluations.schemas import (
     RUBRIC_JUDGE,
     CaseStatus,
@@ -93,7 +98,9 @@ async def active_run(session: AsyncSession, run_id: UUID) -> EvaluationRun | Non
     )
 
 
-async def start_case(session: AsyncSession, run_id: UUID, case_id: str, model_id: str) -> bool:
+async def start_case(
+    session: AsyncSession, run_id: UUID, case_id: str, model_id: str | None
+) -> bool:
     async with session.begin():
         run = await active_run(session, run_id)
         if run is None:
@@ -119,8 +126,9 @@ async def record_target(
     session: AsyncSession,
     run_id: UUID,
     case: DatasetCase,
-    response: ModelResponse | None,
+    response: ModelResponse | HttpTargetResponse | None,
     error: ErrorInfo | None,
+    http_status: int | None,
 ) -> Grade | None:
     async with session.begin():
         if await active_run(session, run_id) is None:
@@ -128,12 +136,14 @@ async def record_target(
         result = await session.get_one(RunCase, (run_id, case.id))
         attempt = await session.get_one(CaseAttempt, (run_id, case.id, 1))
         attempt.finished_at = datetime.now(UTC)
+        attempt.http_status = http_status
         grade = exact_match(response.text if response else None, case.expected.reference_answer)
         result.grades = [grade.model_dump()]
         if response is not None:
             attempt.status = "succeeded"
             attempt.output = response.text
-            attempt.reported_model_id = response.model_id
+            if isinstance(response, ModelResponse):
+                attempt.reported_model_id = response.model_id
         else:
             attempt.status = "error"
             attempt.error = error.model_dump() if error else None
@@ -160,21 +170,31 @@ async def evaluate_case(
     if not await start_case(session, run_id, case.id, model_id):
         return False
 
-    response = None
+    response: ModelResponse | HttpTargetResponse | None = None
     error = None
+    http_status = None
     try:
-        response = await model_gateway(settings, organization_id, model_id).generate(
-            ModelRequest(
-                model_id=model_id,
-                messages=case.input.messages,
-                timeout_seconds=manifest.execution.timeout_seconds,
-                max_output_tokens=manifest.execution.max_output_tokens,
+        if manifest.target.http is not None:
+            response = await execute_http_target(
+                settings, organization_id, manifest.target.http, run_id, case
             )
-        )
+            http_status = response.status_code
+        else:
+            assert model_id is not None
+            response = await model_gateway(settings, organization_id, model_id).generate(
+                ModelRequest(
+                    model_id=model_id,
+                    messages=case.input.messages,
+                    timeout_seconds=manifest.execution.timeout_seconds,
+                    max_output_tokens=manifest.execution.max_output_tokens,
+                )
+            )
     except GatewayError as exc:
         error = ErrorInfo(code=exc.code, message=str(exc))
+        if isinstance(exc, HttpTargetError):
+            http_status = exc.status_code
 
-    exact = await record_target(session, run_id, case, response, error)
+    exact = await record_target(session, run_id, case, response, error, http_status)
     if exact is None:
         return False
     grades = [exact]

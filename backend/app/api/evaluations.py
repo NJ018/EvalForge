@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import and_, func, select
 
 from backend.app.api.projects import Actor, Session, get_project
+from backend.app.core.config import Settings
 from backend.app.core.errors import ApiError
 from backend.app.db.models import (
     CaseAttempt,
@@ -16,6 +17,7 @@ from backend.app.db.models import (
     Target,
     TargetRevision,
 )
+from backend.app.evaluations.http_target import approved_endpoint
 from backend.app.evaluations.schemas import (
     RUBRIC_JUDGE,
     AttemptRead,
@@ -25,6 +27,7 @@ from backend.app.evaluations.schemas import (
     DatasetImport,
     DatasetSnapshot,
     EvaluationCatalog,
+    HttpTargetConfig,
     RunCreate,
     RunDetail,
     RunManifest,
@@ -40,13 +43,42 @@ router = APIRouter(prefix="/api/v1", tags=["evaluations"])
 ScopedProject = Annotated[Project, Depends(get_project)]
 
 
-def configured_models(request: Request, actor: Actor) -> list[str]:
-    return available_models(request.app.state.settings, actor.organization_id)
-
-
-def require_model(model_id: str, request: Request, actor: Actor) -> None:
-    if model_id not in configured_models(request, actor):
+def require_model(
+    model_id: str, request: Request, actor: Actor, *, structured_output: bool = False
+) -> None:
+    models = available_models(request.app.state.settings, actor.organization_id)
+    model = next((option for option in models if option.id == model_id), None)
+    if model is None:
         raise ApiError(422, "unknown_model", "Select a model configured for this organization.")
+    if structured_output and not model.supports_structured_output:
+        raise ApiError(
+            422, "unsupported_judge_model", "Select a judge that supports structured output."
+        )
+
+
+def freeze_http_target(
+    payload: TargetRevisionCreate, request: Request, actor: Actor
+) -> HttpTargetConfig | None:
+    if payload.model_id is not None:
+        require_model(payload.model_id, request, actor)
+        return None
+    assert payload.http is not None
+    settings: Settings = request.app.state.settings
+    endpoint = settings.http_target_endpoints.get(actor.organization_id, {}).get(
+        payload.http.endpoint_id
+    )
+    if endpoint is None:
+        raise ApiError(
+            422, "unknown_http_endpoint", "Select an approved HTTP endpoint for this organization."
+        )
+    return HttpTargetConfig(**payload.http.model_dump(), url=endpoint.url)
+
+
+def require_approved_endpoint(target: HttpTargetConfig, request: Request, actor: Actor) -> None:
+    if approved_endpoint(request.app.state.settings, actor.organization_id, target) is None:
+        raise ApiError(
+            422, "http_endpoint_unavailable", "The frozen HTTP endpoint is no longer approved."
+        )
 
 
 def target_snapshot(target: Target, revision: TargetRevision) -> TargetSnapshot:
@@ -56,6 +88,9 @@ def target_snapshot(target: Target, revision: TargetRevision) -> TargetSnapshot:
         name=target.name,
         version=revision.version,
         model_id=revision.model_id,
+        http=HttpTargetConfig.model_validate(revision.http_config)
+        if revision.http_config
+        else None,
     )
 
 
@@ -91,8 +126,12 @@ async def catalog(
         .order_by(EvaluationRun.created_at.desc(), EvaluationRun.id)
         .limit(30)
     )
+    settings: Settings = request.app.state.settings
+    models = available_models(settings, actor.organization_id)
     return EvaluationCatalog(
-        model_ids=configured_models(request, actor),
+        model_ids=[model.id for model in models],
+        models=models,
+        http_endpoint_ids=sorted(settings.http_target_endpoints.get(actor.organization_id, {})),
         targets=[target_snapshot(target, revision) for target, revision in targets],
         datasets=[dataset_snapshot(dataset, version) for dataset, version in datasets],
         runs=[RunRead.model_validate(run) for run in runs],
@@ -103,11 +142,16 @@ async def catalog(
 async def create_target(
     payload: TargetCreate, project: ScopedProject, session: Session, request: Request, actor: Actor
 ) -> TargetSnapshot:
-    require_model(payload.model_id, request, actor)
+    http = freeze_http_target(payload, request, actor)
     target = Target(project_id=project.id, name=payload.name)
     session.add(target)
     await session.flush()
-    revision = TargetRevision(target_id=target.id, version=1, model_id=payload.model_id)
+    revision = TargetRevision(
+        target_id=target.id,
+        version=1,
+        model_id=payload.model_id,
+        http_config=http.model_dump(mode="json") if http is not None else None,
+    )
     session.add(revision)
     await session.commit()
     return target_snapshot(target, revision)
@@ -125,12 +169,15 @@ async def revise_target(
     )
     if target is None:
         raise ApiError(404, "target_not_found", "Target not found.")
-    require_model(payload.model_id, request, actor)
+    http = freeze_http_target(payload, request, actor)
     previous = await session.scalar(
         select(func.max(TargetRevision.version)).where(TargetRevision.target_id == target.id)
     )
     revision = TargetRevision(
-        target_id=target.id, version=(previous or 0) + 1, model_id=payload.model_id
+        target_id=target.id,
+        version=(previous or 0) + 1,
+        model_id=payload.model_id,
+        http_config=http.model_dump(mode="json") if http is not None else None,
     )
     session.add(revision)
     await session.commit()
@@ -227,9 +274,12 @@ async def create_run(
     if dataset is None:
         raise ApiError(404, "dataset_version_not_found", "Dataset version not found.")
     target_config = target_snapshot(*target)
-    require_model(target_config.model_id, request, actor)
+    if target_config.http is not None:
+        require_approved_endpoint(target_config.http, request, actor)
+    elif target_config.model_id is not None:
+        require_model(target_config.model_id, request, actor)
     if payload.judge is not None:
-        require_model(payload.judge.model_id, request, actor)
+        require_model(payload.judge.model_id, request, actor, structured_output=True)
     manifest = RunManifest(
         target=target_config,
         dataset=dataset_snapshot(*dataset),
@@ -284,8 +334,14 @@ async def read_run(
 
 
 @router.post("/runs/{run_id}/rerun", status_code=202)
-async def rerun(run: Annotated[EvaluationRun, Depends(scoped_run)], session: Session) -> RunRead:
+async def rerun(
+    run: Annotated[EvaluationRun, Depends(scoped_run)],
+    session: Session,
+    request: Request,
+    actor: Actor,
+) -> RunRead:
+    manifest = RunManifest.model_validate(run.manifest)
+    if manifest.target.http is not None:
+        require_approved_endpoint(manifest.target.http, request, actor)
     dataset = await session.get_one(DatasetVersion, run.dataset_version_id)
-    return await save_run(
-        session, run.project_id, RunManifest.model_validate(run.manifest), dataset, run.id
-    )
+    return await save_run(session, run.project_id, manifest, dataset, run.id)

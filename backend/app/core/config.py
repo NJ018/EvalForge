@@ -1,12 +1,79 @@
 from pathlib import Path
 from re import fullmatch
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, HttpUrl, RedisDsn, SecretStr, ValidationError, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    RedisDsn,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+EndpointId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")]
+ProviderModelId = Annotated[
+    str,
+    StringConstraints(pattern=r"^(openai|anthropic)/[A-Za-z0-9][A-Za-z0-9._-]{0,149}$"),
+]
+
+
+class SecretReference(BaseModel):
+    """An external secret identifier suitable for storing in model configuration."""
+
+    name: str
+
+    @model_validator(mode="after")
+    def validate_name(self) -> Self:
+        if not fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,127}", self.name):
+            raise ValueError("Secret references must use a valid lookup name")
+        return self
+
+
+class ModelPricing(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effective_at: AwareDatetime
+    input_usd_per_million: float = Field(ge=0, allow_inf_nan=False)
+    output_usd_per_million: float = Field(ge=0, allow_inf_nan=False)
+
+
+class ModelCapabilities(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    supports_structured_output: bool = True
+    max_context_tokens: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    pricing: ModelPricing | None = None
+
+
+class RegisteredModel(ModelCapabilities):
+    enabled: bool = True
+    secret_ref: SecretReference | None = None
+
+
+class HttpEndpoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: HttpUrl
+    bearer_token: SecretStr | None = None
+
+    @field_validator("bearer_token")
+    @classmethod
+    def validate_token(cls, token: SecretStr | None) -> SecretStr | None:
+        if token is not None and not fullmatch(r"[A-Za-z0-9._~+/-]+=*", token.get_secret_value()):
+            raise ValueError("Expected a bearer token")
+        return token
 
 
 class Settings(BaseSettings):
@@ -21,7 +88,10 @@ class Settings(BaseSettings):
     redis_url: SecretStr
     frontend_origin: HttpUrl = HttpUrl("http://localhost:3000")
     dev_organization_tokens: dict[UUID, SecretStr] = {}
-    live_model_keys: dict[UUID, dict[str, SecretStr]] = {}
+    live_model_keys: dict[UUID, dict[ProviderModelId, SecretStr]] = {}
+    model_registry: dict[UUID, dict[ProviderModelId, RegisteredModel]] = {}
+    model_secrets: dict[UUID, dict[str, SecretStr]] = {}
+    http_target_endpoints: dict[UUID, dict[EndpointId, HttpEndpoint]] = {}
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @model_validator(mode="after")
@@ -55,22 +125,24 @@ class Settings(BaseSettings):
             raise ValueError("Development tokens must be 24 to 128 URL-safe characters")
         if len(tokens) != len(set(tokens)):
             raise ValueError("Development tokens must be unique across organizations")
-        for models in self.live_model_keys.values():
-            for model, key in models.items():
-                if not fullmatch(r"(openai|anthropic)/[A-Za-z0-9][A-Za-z0-9._-]{0,149}", model):
-                    raise ValueError("Live models must use an OpenAI or Anthropic chat model ID")
+        for credentials in (*self.live_model_keys.values(), *self.model_secrets.values()):
+            for key in credentials.values():
                 if not key.get_secret_value().strip():
                     raise ValueError("Live models require a provider key")
-        return self
-
-
-class SecretReference(BaseModel):
-    """An external secret identifier suitable for storing in model configuration."""
-
-    name: str
-
-    @model_validator(mode="after")
-    def validate_name(self) -> Self:
-        if not fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,127}", self.name):
-            raise ValueError("Secret references must use a valid lookup name")
+        for endpoints in self.http_target_endpoints.values():
+            for endpoint in endpoints.values():
+                url = endpoint.url
+                local = self.app_env in {"development", "test"} and url.host in {
+                    "127.0.0.1",
+                    "[::1]",
+                }
+                if url.scheme != "https" and not local:
+                    raise ValueError("HTTP targets require HTTPS outside local loopback testing")
+                if any(
+                    part is not None
+                    for part in (url.username, url.password, url.query, url.fragment)
+                ):
+                    raise ValueError(
+                        "Target URLs cannot include credentials, queries, or fragments"
+                    )
         return self

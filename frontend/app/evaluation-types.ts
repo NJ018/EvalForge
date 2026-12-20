@@ -1,9 +1,18 @@
+export type HttpTargetOptions = {
+  endpoint_id: string;
+  messages_field: string;
+  case_id_field: string | null;
+  response_path: string;
+  timeout_seconds: number;
+};
+
 export type Target = {
   target_id: string;
   revision_id: string;
   name: string;
   version: number;
-  model_id: string;
+  model_id: string | null;
+  http?: HttpTargetOptions & { url: string };
 };
 
 export type Dataset = {
@@ -39,7 +48,8 @@ export type Run = {
 };
 
 export type Catalog = {
-  model_ids: string[];
+  models: { id: string; display_name: string | null; supports_structured_output: boolean }[];
+  http_endpoint_ids: string[];
   targets: Target[];
   datasets: Dataset[];
   runs: Run[];
@@ -67,8 +77,9 @@ export type CaseResult = {
   attempt: {
     number: number;
     status: "running" | "succeeded" | "error";
-    requested_model_id: string;
+    requested_model_id: string | null;
     reported_model_id: string | null;
+    http_status: number | null;
     output: string | null;
     error: EvaluationError | null;
   } | null;

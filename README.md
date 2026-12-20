@@ -1437,6 +1437,28 @@ PY
 
 For authorized live model calls, install the locked SDK with `uv sync --locked --extra live`. Configure `LIVE_MODEL_KEYS` in the local environment used by the API and worker. It maps organization UUIDs to objects keyed by full `openai/<model>` or `anthropic/<model>` identifiers with the corresponding API keys as values. Restart the API and use `uv run --locked --extra live` for the worker command. The project UI offers the models configured for its organization. Provider model aliases may resolve to different snapshots over time. The result records the requested model and the reported model when the provider supplies one.
 
+Use `MODEL_REGISTRY` to set per-organization model metadata and enable or disable models. The following entries define a model and resolve its credential from `MODEL_SECRETS` for the same organization. Replace the sample organization UUID, model ID, and credential with your own configuration.
+
+```dotenv
+MODEL_REGISTRY={"11111111-1111-4111-8111-111111111111":{"openai/model-id":{"display_name":"Evaluation model","enabled":true,"supports_structured_output":false,"secret_ref":{"name":"eval-provider"}}}}
+MODEL_SECRETS={"11111111-1111-4111-8111-111111111111":{"eval-provider":"<provider-key>"}}
+```
+
+A registration can also supply `max_context_tokens`, `max_output_tokens`, and `pricing` with `effective_at`, `input_usd_per_million`, and `output_usd_per_million`. The catalog exposes the metadata for available models. A model without structured-output support is available as a target. Judge selection requires structured-output support.
+
+### 22.6 Run an approved HTTP target
+
+Set `HTTP_TARGET_ENDPOINTS` in the environment used by both the API and worker. Each organization maps endpoint IDs to exact URLs and optional bearer tokens. Use HTTPS for normal deployments. Development and test environments also accept `http://127.0.0.1` and `http://[::1]` for local fixtures.
+
+```dotenv
+HTTP_TARGET_ENDPOINTS={"11111111-1111-4111-8111-111111111111":{"staging-chat":{"url":"https://eval.example.test/internal/eval/chat","bearer_token":"<test-token>"}}}
+```
+
+1. Open the project and choose **HTTP endpoint** as the target type. Select an approved endpoint.
+2. Set the JSON request field for the case messages and, optionally, a field for the case ID such as `fixture_id`. EvalForge sends a JSON `POST` with `X-Eval-Run-ID` and `X-Eval-Case-ID` headers.
+3. Set the dotted path to the string in the JSON response, such as `data.answer`, and a timeout from 1 to 60 seconds. Save the revision and queue a run with a dataset version.
+4. Inspect the extracted text, HTTP status, and grades on the run page. A frozen rerun retains the original endpoint URL, request mapping, response path, and timeout. Removing the endpoint ID or changing its URL revokes approval for earlier revisions. A bearer token can rotate at the same URL.
+
 ## 23. Security and privacy
 
 Security is a primary design constraint because EvalForge can process confidential prompts, customer data, traces, provider credentials, and adversarial inputs.

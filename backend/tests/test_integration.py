@@ -1,6 +1,9 @@
+import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import token_urlsafe
+from threading import Thread
 from uuid import uuid4
 
 import pytest
@@ -198,3 +201,187 @@ def test_five_case_evaluation_and_frozen_rerun() -> None:
             "error",
         ]
         assert rerun_detail["cases"][0]["case"]["expected"]["reference_answer"] == "4"
+
+
+def test_http_evaluation_uses_the_approved_frozen_revision() -> None:
+    first_org, other_org = uuid4(), uuid4()
+    first_token, other_token = token_urlsafe(), token_urlsafe()
+    endpoint_token = token_urlsafe()
+    headers = {"Authorization": f"Bearer {first_token}"}
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+    received = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((self.path, payload, dict(self.headers)))
+            if payload["fixture_id"] == "redirect":
+                self.send_response(307)
+                self.send_header("Location", "/different-path")
+                self.end_headers()
+                return
+            output = json.dumps({"data": {"answer": "4", "alternative": "5"}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(output)))
+            self.end_headers()
+            self.wfile.write(output)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as endpoint:
+        server = Thread(target=endpoint.serve_forever, daemon=True)
+        server.start()
+        url = f"http://127.0.0.1:{endpoint.server_port}/evaluate"
+        settings = Settings(
+            app_env="test",
+            dev_organization_tokens={first_org: first_token, other_org: other_token},
+            http_target_endpoints={
+                first_org: {"sandbox": {"url": url, "bearer_token": endpoint_token}}
+            },
+        )
+        try:
+            with TestClient(create_app(settings)) as client:
+                project = client.post("/api/v1/projects", headers=headers, json={"name": "HTTP"})
+                other = client.post(
+                    "/api/v1/projects", headers=other_headers, json={"name": "Other"}
+                )
+                project_path = f"/api/v1/projects/{project.json()['id']}"
+                other_path = f"/api/v1/projects/{other.json()['id']}"
+                assert client.get(f"{project_path}/evaluation", headers=headers).json()[
+                    "http_endpoint_ids"
+                ] == ["sandbox"]
+                assert (
+                    client.get(f"{other_path}/evaluation", headers=other_headers).json()[
+                        "http_endpoint_ids"
+                    ]
+                    == []
+                )
+                config = {
+                    "endpoint_id": "sandbox",
+                    "messages_field": "chat",
+                    "case_id_field": "fixture_id",
+                    "response_path": "data.answer",
+                    "timeout_seconds": 5,
+                }
+                denied = client.post(
+                    f"{other_path}/targets",
+                    headers=other_headers,
+                    json={"name": "HTTP", "http": config},
+                )
+                assert denied.status_code == 422
+                assert denied.json()["error"]["code"] == "unknown_http_endpoint"
+                injected = client.post(
+                    f"{project_path}/targets",
+                    headers=headers,
+                    json={"name": "HTTP", "http": {**config, "url": url}},
+                )
+                assert injected.status_code == 422
+                created = client.post(
+                    f"{project_path}/targets",
+                    headers=headers,
+                    json={"name": "HTTP", "http": config},
+                )
+                assert created.status_code == 201, created.text
+                assert endpoint_token not in created.text
+                original = created.json()
+                revised = client.post(
+                    f"/api/v1/targets/{original['target_id']}/revisions",
+                    headers=headers,
+                    json={"http": {**config, "response_path": "data.alternative"}},
+                )
+                assert revised.status_code == 201
+                cases = "\n".join(
+                    json.dumps(
+                        {
+                            "id": case_id,
+                            "title": "Arithmetic",
+                            "input": {"messages": [{"role": "user", "content": "What is 2 + 2?"}]},
+                            "expected": {"reference_answer": "4"},
+                        }
+                    )
+                    for case_id in ("arithmetic", "redirect")
+                )
+                dataset = client.post(
+                    f"{project_path}/datasets",
+                    headers=headers,
+                    json={"name": "HTTP fixture", "jsonl": cases},
+                )
+                assert dataset.status_code == 201, dataset.text
+                first = submit_http_run(client, project_path, headers, original, dataset.json())
+                second = submit_http_run(
+                    client, project_path, headers, revised.json(), dataset.json()
+                )
+                repeated = client.post(f"/api/v1/runs/{first['id']}/rerun", headers=headers)
+                assert repeated.status_code == 202
+                assert repeated.json()["id"] != first["id"]
+                assert repeated.json()["manifest"] == first["manifest"]
+
+                run_http_jobs(settings, 3)
+                for run, expected_status, expected_text in (
+                    (first, "pass", "4"),
+                    (second, "fail", "5"),
+                    (repeated.json(), "pass", "4"),
+                ):
+                    detail = client.get(f"/api/v1/runs/{run['id']}", headers=headers)
+                    assert detail.status_code == 200, detail.text
+                    assert endpoint_token not in detail.text
+                    assert detail.json()["status"] == "completed"
+                    normal, redirect = detail.json()["cases"]
+                    assert normal["status"] == expected_status
+                    assert normal["attempt"]["output"] == expected_text
+                    assert normal["attempt"]["http_status"] == 200
+                    assert normal["attempt"]["requested_model_id"] is None
+                    assert redirect["status"] == "error"
+                    assert redirect["attempt"]["http_status"] == 307
+                    assert redirect["attempt"]["error"]["code"] == "http_target_status"
+
+                queued = submit_http_run(client, project_path, headers, original, dataset.json())
+                revoked = settings.model_copy(update={"http_target_endpoints": {}})
+                run_http_jobs(revoked, 1)
+                blocked = client.get(f"/api/v1/runs/{queued['id']}", headers=headers).json()
+                assert (
+                    blocked["cases"][0]["attempt"]["error"]["code"] == "http_endpoint_unavailable"
+                )
+                with TestClient(create_app(revoked)) as revoked_client:
+                    denied_rerun = revoked_client.post(
+                        f"/api/v1/runs/{first['id']}/rerun", headers=headers
+                    )
+                    assert denied_rerun.status_code == 422
+        finally:
+            endpoint.shutdown()
+            server.join()
+
+    assert len(received) == 6
+    assert {path for path, _, _ in received} == {"/evaluate"}
+    path, payload, sent_headers = received[0]
+    assert payload == {
+        "chat": [{"role": "user", "content": "What is 2 + 2?"}],
+        "fixture_id": "arithmetic",
+    }
+    assert sent_headers["Authorization"] == f"Bearer {endpoint_token}"
+    assert sent_headers["X-Eval-Run-ID"] == first["id"]
+    assert sent_headers["X-Eval-Case-ID"] == "arithmetic"
+
+
+def submit_http_run(client, project_path, headers, target, dataset):
+    response = client.post(
+        f"{project_path}/runs",
+        headers=headers,
+        json={
+            "target_revision_id": target["revision_id"],
+            "dataset_version_id": dataset["version_id"],
+        },
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def run_http_jobs(settings: Settings, count: int) -> None:
+    worker = create_worker(settings)
+    queue = f"evalforge-http-test-{uuid4()}"
+    with start_worker(worker, perform_ping_check=False, queues=[queue]):
+        for _ in range(count):
+            dispatch = worker.send_task("evalforge.drain_runs", queue=queue)
+            try:
+                assert dispatch.get(timeout=10) is True
+            finally:
+                dispatch.forget()

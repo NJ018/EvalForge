@@ -21,7 +21,7 @@ p { line-height: 1.5; }
 .panel-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; }
 .connect { max-width: 27rem; }
 .project-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 1rem; align-items: start; }
-form { display: flex; flex-direction: column; gap: 0.75rem; }
+form, .target-fields { display: flex; flex-direction: column; gap: 0.75rem; }
 form h2 { margin-bottom: 0.25rem; }
 label { font-size: 0.875rem; font-weight: 650; }
 input, textarea { border: 1px solid #a5b4ac; border-radius: 0.5rem; font: inherit; padding: 0.65rem; width: 100%; }

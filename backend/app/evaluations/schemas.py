@@ -1,18 +1,22 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
+from backend.app.core.config import EndpointId
 from backend.app.core.errors import ApiError
 from backend.app.gateway.base import Message
+from backend.app.gateway.routing import AvailableModel
 
 EXACT_MATCH: Literal["exact_match.v1"] = "exact_match.v1"
 RUBRIC_JUDGE: Literal["rubric_judge.v1"] = "rubric_judge.v1"
@@ -30,8 +34,40 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+JsonField = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")]
+
+
+class HttpTargetOptions(StrictModel):
+    endpoint_id: EndpointId
+    messages_field: JsonField = "messages"
+    case_id_field: JsonField | None = None
+    response_path: str = Field(
+        default="response",
+        max_length=200,
+        pattern=r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*$",
+    )
+    timeout_seconds: int = Field(default=30, ge=1, le=60)
+
+    @model_validator(mode="after")
+    def validate_mapping(self) -> Self:
+        if self.messages_field == self.case_id_field:
+            raise ValueError("Messages and case ID must use distinct fields")
+        return self
+
+
+class HttpTargetConfig(HttpTargetOptions):
+    url: HttpUrl
+
+
 class TargetRevisionCreate(StrictModel):
-    model_id: ModelId
+    model_id: ModelId | None = None
+    http: HttpTargetOptions | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if (self.model_id is None) == (self.http is None):
+            raise ValueError("Choose a model or an approved HTTP endpoint")
+        return self
 
 
 class TargetCreate(TargetRevisionCreate):
@@ -121,7 +157,8 @@ class TargetSnapshot(BaseModel):
     revision_id: UUID
     name: str
     version: int
-    model_id: str
+    model_id: str | None = None
+    http: HttpTargetConfig | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DatasetSnapshot(BaseModel):
@@ -189,8 +226,9 @@ class AttemptRead(BaseModel):
 
     number: int
     status: AttemptStatus
-    requested_model_id: str
+    requested_model_id: str | None
     reported_model_id: str | None
+    http_status: int | None
     output: str | None
     error: ErrorInfo | None
     started_at: datetime
@@ -224,6 +262,8 @@ class RunDetail(RunRead):
 
 class EvaluationCatalog(BaseModel):
     model_ids: list[str]
+    models: list[AvailableModel]
+    http_endpoint_ids: list[str]
     targets: list[TargetSnapshot]
     datasets: list[DatasetSnapshot]
     runs: list[RunRead]

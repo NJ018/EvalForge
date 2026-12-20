@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -48,12 +49,18 @@ class Target(Base):
 
 class TargetRevision(Base):
     __tablename__ = "target_revisions"
-    __table_args__ = (UniqueConstraint("target_id", "version"),)
+    __table_args__ = (
+        UniqueConstraint("target_id", "version"),
+        CheckConstraint(
+            "(model_id IS NULL) <> (http_config IS NULL)", name="ck_target_revisions_one_adapter"
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     target_id: Mapped[UUID] = mapped_column(ForeignKey("targets.id"))
     version: Mapped[int]
-    model_id: Mapped[str] = mapped_column(String(180))
+    model_id: Mapped[str | None] = mapped_column(String(180))
+    http_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Dataset(Base):
@@ -112,8 +119,9 @@ class CaseAttempt(Base):
     case_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     number: Mapped[int] = mapped_column(primary_key=True)
     status: Mapped[AttemptStatus] = mapped_column(String(16))
-    requested_model_id: Mapped[str] = mapped_column(String(180))
+    requested_model_id: Mapped[str | None] = mapped_column(String(180))
     reported_model_id: Mapped[str | None] = mapped_column(Text)
+    http_status: Mapped[int | None]
     output: Mapped[str | None] = mapped_column(Text)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

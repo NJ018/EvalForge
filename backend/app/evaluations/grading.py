@@ -94,7 +94,7 @@ async def grade_with_judge(
             raise GatewayError(
                 "judge_input_too_large", "The judge evidence exceeds the input limit."
             )
-        gateway = model_gateway(settings, organization_id, config.model_id)
+        gateway = model_gateway(settings, organization_id, config.model_id, structured_output=True)
         response = await gateway.generate(
             ModelRequest(
                 model_id=config.model_id,

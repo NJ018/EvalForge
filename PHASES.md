@@ -49,7 +49,7 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Deliverable** · A developer can evaluate an authorized model or HTTP target, compare it against a baseline, and inspect the evidence behind the release verdict.
 
-- [ ] Add the model registry and configured HTTP targets with approved destinations, request mapping, and explicit timeouts.
+- [x] Add the model registry and configured HTTP targets with approved destinations, request mapping, and explicit timeouts.
 - [ ] Add bounded retries, independent repeats, cancellation, worker recovery, and duplicate-delivery handling. Retry side-effectful calls only when the target supports safe idempotency.
 - [ ] Track latency, usage, estimated costs, and run budgets. Display unknown values as unavailable and stop scheduling new work when budget is exhausted.
 - [ ] Add baseline comparison, basic trace display, and result export. Check dataset, grader, and execution-policy compatibility before comparing runs.

@@ -33,9 +33,10 @@ function CaseCard({ result }: { result: CaseResult }) {
           {attempt?.error && <p className="alert">{attempt.error.message}</p>}
           {attempt && (
             <p className="form-note">
-              Attempt {attempt.number} · {attempt.status}<br />
-              Requested {attempt.requested_model_id}<br />
-              Reported {attempt.reported_model_id ?? "unavailable"}
+              Attempt {attempt.number} · {attempt.status}
+              {attempt.requested_model_id && <><br />Requested {attempt.requested_model_id}<br />
+                Reported {attempt.reported_model_id ?? "unavailable"}</>}
+              {attempt.http_status != null && <><br />HTTP {attempt.http_status}</>}
             </p>
           )}
         </div>
@@ -174,7 +175,9 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
             <dl className="manifest">
               <dt>Run ID</dt><dd><code>{run.id}</code></dd>
               {run.rerun_of_id && <><dt>Original run</dt><dd><Link href={`/runs/${run.rerun_of_id}`}>{run.rerun_of_id}</Link></dd></>}
-              <dt>Target revision</dt><dd>{target.name} · v{target.version} · {target.model_id}</dd>
+              <dt>Target revision</dt><dd>{target.name} · v{target.version} · {target.model_id ?? target.http?.endpoint_id}</dd>
+              {target.http && <><dt>HTTP target</dt><dd>POST {target.http.url}</dd>
+                <dt>Response path</dt><dd>{target.http.response_path}</dd></>}
               <dt>Dataset version</dt><dd>{dataset.name} · v{dataset.version}</dd>
               <dt>Deterministic grader</dt><dd>{deterministic_grader}</dd>
               {judge && <>
@@ -182,7 +185,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
                 <dt>Rubric</dt><dd>{judge.rubric}</dd>
               </>}
               <dt>Execution policy</dt>
-              <dd>{execution.timeout_seconds}s model timeout · {execution.max_attempts} attempt · fallback disabled</dd>
+              <dd>{target.http ? `${target.http.timeout_seconds}s HTTP timeout` : `${execution.timeout_seconds}s model timeout`} · {execution.max_attempts} attempt · fallback disabled</dd>
             </dl>
           </details>
         </section>
