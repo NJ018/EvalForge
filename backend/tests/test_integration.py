@@ -377,6 +377,7 @@ def test_http_evaluation_uses_the_approved_frozen_revision() -> None:
     assert sent_headers["Authorization"] == f"Bearer {endpoint_token}"
     assert sent_headers["X-Eval-Run-ID"] == first["id"]
     assert sent_headers["X-Eval-Case-ID"] == "arithmetic"
+    assert sent_headers["X-Eval-Repeat"] == sent_headers["X-Eval-Attempt"] == "1"
 
 
 def submit_http_run(client, project_path, headers, target, dataset):

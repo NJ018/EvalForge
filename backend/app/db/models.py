@@ -132,3 +132,31 @@ class CaseAttempt(Base):
     metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     judge_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     grades: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class TraceBatch(Base):
+    __tablename__ = "trace_batches"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "case_id", "number", "repeat"],
+            [
+                "case_attempts.run_id",
+                "case_attempts.case_id",
+                "case_attempts.number",
+                "case_attempts.repeat",
+            ],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("run_id", "case_id", "number", "repeat", "batch_id"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    repeat: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(80))
+    schema_version: Mapped[int]
+    complete: Mapped[bool]
+    events: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

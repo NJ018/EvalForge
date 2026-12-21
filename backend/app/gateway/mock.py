@@ -1,5 +1,6 @@
 import json
 
+from backend.app.evidence.fixtures import FIXTURES as EVIDENCE_FIXTURES
 from backend.app.gateway.base import (
     GatewayError,
     Message,
@@ -31,6 +32,12 @@ class MockModelGateway:
             if request.messages == [Message(role="user", content=prompt)]:
                 return ModelResponse(
                     model_id=MOCK_MODEL, text=response, input_tokens=0, output_tokens=0
+                )
+        if len(request.messages) == 1 and request.messages[0].role == "user":
+            fixture = EVIDENCE_FIXTURES.get(request.messages[0].content)
+            if fixture is not None:
+                return ModelResponse(
+                    model_id=MOCK_MODEL, text=fixture[0], input_tokens=0, output_tokens=0
                 )
         raise GatewayError("mock_fixture_missing", "No response fixture matches the case messages.")
 

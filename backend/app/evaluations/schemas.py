@@ -18,6 +18,7 @@ from pydantic import (
 
 from backend.app.core.config import EndpointId, ModelPricing
 from backend.app.core.errors import ApiError
+from backend.app.evidence.schemas import AttemptEvidence, EvidencePolicy
 from backend.app.gateway.base import Message
 from backend.app.gateway.routing import AvailableModel
 
@@ -118,6 +119,7 @@ class DatasetCase(StrictModel):
     severity: Literal["standard", "critical"] = "standard"
     tags: list[JsonField] = Field(default_factory=list, max_length=8)
     provenance: CaseProvenance | None = None
+    evidence: EvidencePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CaseProvenance(StrictModel):
@@ -130,6 +132,18 @@ def validate_db_text(value: str) -> str:
         raise ValueError("Text cannot contain a null character")
     value.encode("utf-8")
     return value
+
+
+def validate_policy_text(value: object) -> None:
+    if isinstance(value, str):
+        validate_db_text(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            validate_policy_text(key)
+            validate_policy_text(item)
+    elif isinstance(value, list):
+        for item in value:
+            validate_policy_text(item)
 
 
 def parse_dataset(jsonl: str) -> list[DatasetCase]:
@@ -153,6 +167,9 @@ def parse_dataset(jsonl: str) -> list[DatasetCase]:
             validate_db_text(case.expected.reference_answer or "")
             for behavior in case.expected.behavior:
                 validate_db_text(behavior)
+            if case.evidence is not None:
+                # JSONB cannot store escaped null bytes in dataset policy strings.
+                validate_policy_text(case.evidence.model_dump(mode="json"))
         except ValidationError, ValueError:
             raise ApiError(
                 422, "invalid_jsonl", f"Line {line_number} must be a valid dataset case."
@@ -287,6 +304,7 @@ class CaseRead(BaseModel):
     grades: list[Grade]
     attempt: AttemptRead | None
     attempts: list[AttemptRead]
+    evidence: list[AttemptEvidence] = Field(default_factory=list)
 
 
 class RunRead(BaseModel):

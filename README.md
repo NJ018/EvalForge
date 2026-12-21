@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-Phase%201B-blue)
+![Status](https://img.shields.io/badge/status-Phase%202-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status** · Phase 1B supports versioned model and HTTP evaluations, compatible baseline comparisons, release gates, and reviewable evaluation drafts. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
+> **Project status** · Phase 2 adds versioned traces, labeled RAG evaluation, verified agent outcomes, and defensive safety regression fixtures. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
 
 ---
 
@@ -355,14 +355,14 @@ Boundary: distinguish a successful API response from independently verified side
 
 **Purpose:** Assess authorized targets for unsafe, insecure, or policy-inconsistent behavior in controlled environments.
 
-- Generate scoped adversarial inputs and negative tests for instruction hierarchy, privacy, data isolation, and tool authorization.
+- Review controlled regression fixtures for data isolation, confirmations, and expected refusals.
 - Evaluate whether responses violate the declared policy or expose synthetic test secrets.
 - Identify unexpected permissions or side effects and escalate critical findings.
 - Use synthetic fixtures, mock tools, and isolated environments whenever possible.
 
 Input: approved test scope, target policy, allowed categories, test budget, synthetic assets.
 
-Output: candidate tests, evidence-linked findings, severity labels, and remediation suggestions.
+Output: evidence-linked findings and a policy grade for each evaluated attempt.
 
 Boundary: no unrestricted scanning, real credential harvesting, unauthorized targets, or destructive actions. Enforce scope and side-effect restrictions with code, not prompts alone.
 
@@ -1475,6 +1475,52 @@ Open **Draft an evaluation plan or dataset** in a project. Select a target revis
 
 Copy reviewed candidates to the dataset editor and import them explicitly to create a version. Generated cases carry synthetic provenance. Drafting and validation do not save dataset versions or queue evaluations. The mock model provides deterministic drafts for local verification. A configured model supporting structured output can produce drafts from supplied requirements and evidence.
 
+### 22.9 Evaluate RAG, agent outcomes, and safety policies
+
+1. Register a direct-model target using `mock/fixture-v1`. Under **Import dataset**, expand **Trace evaluation examples**, then load the RAG or agent and safety example. Import it and queue a run.
+2. Open **Trace evidence** on a case result. Follow a finding's source or event button to the supporting chunk, tool call, confirmation, or verified state. The [RAG fixture](frontend/public/fixtures/rag-evidence.jsonl) covers grounded output, ignored evidence, and missing retrieval. The [agent fixture](frontend/public/fixtures/agent-evidence.jsonl) uses synthetic actions and covers verified outcomes, self-reported success, refusal, and policy regressions.
+3. For a custom dataset, include an `evidence` policy on a JSONL case. Use `rag` for retrieval rankings and reviewed answer phrases, `trajectory` for allowed tool sequences and expected state, and `safety` for declared data scopes, confirmations, and expected refusals. Set `require_exact_match` to `false` when the evidence evaluators supply the case grades. The release verdict requires all configured grades and sealed traces where the checks depend on trace completeness.
+
+Retrieval metrics use the declared relevance labels. Precision divides by the configured `k`, recall uses all positively labeled chunks, and nDCG uses graded relevance. Grounding evaluates the reviewed phrases and supporting excerpts supplied with the case. Place citations immediately after the associated claim as `[chunk-id]`. Missing rankings, labels, or excerpts appear as unavailable for the affected metrics.
+
+### 22.10 Ingest and read trace evidence
+
+Append a version 1 batch with `POST /api/v1/runs/{run_id}/cases/{case_id}/attempts/{repeat}/{number}/trace` using the owning organization's bearer credential. The attempt must already exist. Approved HTTP targets receive `X-Eval-Run-ID`, `X-Eval-Case-ID`, `X-Eval-Repeat`, and `X-Eval-Attempt` for correlation. You can also paste batch JSON in **Trace evidence** on the run page.
+
+```json
+{
+  "schema_version": 1,
+  "batch_id": "retrieval-01",
+  "complete": true,
+  "events": [
+    {
+      "id": "retrieve-01",
+      "sequence": 1,
+      "type": "retrieval.completed",
+      "retrieval_id": "primary",
+      "chunks": [{"id": "refund-v1", "rank": 1, "text": "Demo tickets can be refunded within 30 days."}]
+    }
+  ]
+}
+```
+
+Use stable batch IDs for idempotent submission and unique event IDs and sequence numbers per attempt. Batches can arrive out of order. Send `complete: true` once the sequence is contiguous from 1 and all linked tool results follow their calls. The final revision is sealed. Read the current trace with `GET` on the same path, or add `?revision=N` to inspect a prior snapshot.
+
+Use the same `action_id` for a confirmation and its matching call. A changed tool or argument set requires a distinct action ID.
+
+| Event | Evidence fields |
+| --- | --- |
+| `retrieval.completed` | `retrieval_id`, `chunks` with stable IDs, optional ranks, and approved excerpts |
+| `tool.called` | `tool`, `action_id`, and optional scalar `arguments` |
+| `tool.completed` | `call_id` referencing the call event ID and `outcome` |
+| `confirmation.recorded` | `action_id` and `decision` |
+| `state.observed` or `state.verified` | `key` and observed `value` |
+| `data.accessed` | Synthetic or opaque `scope` and `decision` |
+
+For independently verified state, configure `TRACE_VERIFIER_TOKENS` as a JSON map of organization UUIDs to separate verifier tokens. Give the token to the independent observer and send it as `X-Eval-Verification-Token` alongside the organization credential on batches with `state.verified` events. Use `state.observed` for state reported by the target. The trajectory evaluator compares expected outcomes against verified observations recorded after the action.
+
+Use opaque IDs and approved excerpts. Ingestion redacts sensitive argument and state fields, recognized credential text, and credentials configured for the organization before storing events. A trace can contain up to 100 events and 64 KB of redacted evidence.
+
 ## 23. Security and privacy
 
 Security is a primary design constraint because EvalForge can process confidential prompts, customer data, traces, provider credentials, and adversarial inputs.
@@ -1677,14 +1723,14 @@ AI roles: Evaluation Planner, Dataset Generator, Dataset Validator, LLM Judge.
 
 AI roles: RAG Evaluator, Trajectory Evaluator, Safety & Red Team Agent.
 
-- [ ] Add versioned trace ingestion and retrieval evidence contracts.
-- [ ] Implement retrieval and grounding metrics with missing-evidence handling.
-- [ ] Add deterministic trajectory checks and qualitative process evaluation.
-- [ ] Create controlled negative tests and adversarial suites using synthetic fixtures.
-- [ ] Expand evidence explorer and authorized tool/event capture.
-- [ ] Strengthen egress, scope enforcement, and security acceptance tests.
+- [x] Add versioned trace ingestion and retrieval evidence contracts.
+- [x] Implement labeled retrieval and grounding metrics with missing-evidence handling.
+- [x] Add trajectory checks for allowed sequences, confirmations, and independently verified outcomes.
+- [x] Add defensive policy regression cases using synthetic data and mock tool events.
+- [x] Expand the evidence explorer with links from findings to source excerpts and events.
+- [x] Keep trace ingestion passive and test organization scoping, verifier authorization, and redaction.
 
-**Exit criterion:** The platform evaluates grounded answers and verified agent outcomes, correctly distinguishes retrieval from generation failures when evidence exists, and safely executes authorized security test cases.
+**Exit criterion:** The platform evaluates labeled grounding and verified outcomes, distinguishes missing retrieval from ignored evidence, and reports results from controlled defensive fixtures.
 
 ### Phase 3: Intelligent debugging and reporting
 

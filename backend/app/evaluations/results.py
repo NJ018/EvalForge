@@ -2,10 +2,9 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from backend.app.evaluations.evidence import final_attempts, required_output_graders, trace_covered
 from backend.app.evaluations.schemas import (
-    EXACT_MATCH,
     TERMINAL_RUNS,
-    AttemptRead,
     CallMetrics,
     CaseRead,
     ReleaseResult,
@@ -15,22 +14,21 @@ from backend.app.evaluations.schemas import (
 )
 
 
-def final_attempts(case: CaseRead) -> list[AttemptRead]:
-    latest = {attempt.repeat: attempt for attempt in case.attempts}
-    return list(latest.values())
-
-
 def release_result(run: RunRead, cases: list[CaseRead]) -> ReleaseResult:
-    required = {EXACT_MATCH, run.manifest.judge_grader} - {None}
     covered = 0
     for case in cases:
+        required = required_output_graders(case, run.manifest)
         for attempt in final_attempts(case):
             graded = {
                 grade.grader_version_id
                 for grade in attempt.grades or []
                 if grade.status == "graded" and grade.passed is not None
             }
-            if attempt.status == "succeeded" and required <= graded:
+            if (
+                attempt.status == "succeeded"
+                and required <= graded
+                and trace_covered(case, attempt)
+            ):
                 covered += 1
     planned = len(cases) * run.manifest.execution.repeats_per_case
     critical = [

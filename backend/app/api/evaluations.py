@@ -28,10 +28,10 @@ from backend.app.evaluations.authoring import (
     plan_draft,
     validate_cases,
 )
+from backend.app.evaluations.evidence import final_attempts, with_evidence
 from backend.app.evaluations.http_target import approved_endpoint
 from backend.app.evaluations.results import (
     compatibility_issues,
-    final_attempts,
     release_result,
     run_metrics,
 )
@@ -58,6 +58,7 @@ from backend.app.evaluations.schemas import (
     TargetSnapshot,
     parse_dataset,
 )
+from backend.app.evidence.service import run_traces
 from backend.app.gateway.mock import MOCK_MODEL
 from backend.app.gateway.routing import AvailableModel, available_models
 
@@ -364,6 +365,7 @@ ScopedRun = Annotated[EvaluationRun, Depends(scoped_run)]
 
 
 async def run_detail(run: EvaluationRun, session: Session) -> RunDetail:
+    summary = RunRead.model_validate(run)
     dataset = await session.get_one(DatasetVersion, run.dataset_version_id)
     rows = await session.scalars(select(RunCase).where(RunCase.run_id == run.id))
     by_id = {row.case_id: row for row in rows}
@@ -375,23 +377,27 @@ async def run_detail(run: EvaluationRun, session: Session) -> RunDetail:
     )
     for attempt in attempts:
         attempts_by_case.setdefault(attempt.case_id, []).append(AttemptRead.model_validate(attempt))
+    traces_by_attempt = await run_traces(session, run.id)
     cases = []
     for raw_case in dataset.cases:
         case = DatasetCase.model_validate(raw_case)
         result = by_id[case.id]
         history = attempts_by_case.get(case.id, [])
         cases.append(
-            CaseRead(
-                case=case,
-                status=result.status,
-                grades=result.grades,
-                attempt=next(
-                    (attempt for attempt in reversed(history) if attempt.repeat == 1), None
+            with_evidence(
+                CaseRead(
+                    case=case,
+                    status=result.status,
+                    grades=result.grades,
+                    attempt=next(
+                        (attempt for attempt in reversed(history) if attempt.repeat == 1), None
+                    ),
+                    attempts=history,
                 ),
-                attempts=history,
+                summary.manifest,
+                traces_by_attempt,
             )
         )
-    summary = RunRead.model_validate(run)
     return RunDetail(
         **summary.model_dump(),
         cases=cases,

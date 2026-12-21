@@ -5,6 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from backend.app.core.config import Settings
 from backend.app.core.errors import ApiError
@@ -60,6 +61,15 @@ class DatasetDraftRequest(AuthoringRequest):
 
 class DatasetDraft(StrictModel):
     cases: list[DatasetCase] = Field(min_length=1, max_length=12)
+    review_notes: list[str] = Field(max_length=12)
+
+
+class GeneratedCase(DatasetCase):
+    evidence: SkipJsonSchema[None] = None
+
+
+class GeneratedDataset(StrictModel):
+    cases: list[GeneratedCase] = Field(min_length=1, max_length=12)
     review_notes: list[str] = Field(max_length=12)
 
 
@@ -219,17 +229,18 @@ async def generate_cases(
             ],
         )
     else:
-        draft = await model_draft(
+        generated = await model_draft(
             settings,
             org,
             request.model_id,
-            DatasetDraft,
+            GeneratedDataset,
             "Create the requested number of distinct synthetic cases using the reviewed plan. "
             "Cover typical, boundary, ambiguous, and multi-turn requests where supported. "
             "Include a stable ID, tags, expected behavior, and a supported reference answer. "
             "Put uncertainty and source references in the review notes.",
             request.model_dump_json(exclude={"model_id"}),
         )
+        draft = DatasetDraft(cases=[*generated.cases], review_notes=generated.review_notes)
     if len(draft.cases) != request.count:
         raise ApiError(
             502, "invalid_draft_count", "The draft did not contain the requested number of cases."

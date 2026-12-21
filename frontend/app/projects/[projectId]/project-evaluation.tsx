@@ -11,7 +11,11 @@ import type { Catalog, Dataset, HttpTargetOptions, Run, Target } from "../../eva
 import DraftTools from "./draft-tools";
 
 const sampleRubric = "Award full credit when the response matches the reference answer. Abstain when the reference is missing.";
-const samplePath = "/fixtures/five-cases.jsonl";
+const samplePaths = {
+  outputs: "/fixtures/five-cases.jsonl",
+  rag: "/fixtures/rag-evidence.jsonl",
+  agent: "/fixtures/agent-evidence.jsonl",
+};
 
 export default function ProjectEvaluation({ projectId }: { projectId: string }) {
   const { token, projects } = useAccess();
@@ -106,13 +110,13 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
     });
   }
 
-  function loadSample() {
+  function loadSample(kind: keyof typeof samplePaths) {
     void perform(async () => {
-      const response = await fetch(samplePath);
-      if (!response.ok) throw new Error("Unable to load the five-case fixture.");
+      const response = await fetch(samplePaths[kind]);
+      if (!response.ok) throw new Error("Unable to load the example dataset.");
       setJsonl(await response.text());
       setJudgeModel("mock/fixture-v1");
-      setUseJudge(true);
+      setUseJudge(kind === "outputs");
       setRubric(sampleRubric);
     });
   }
@@ -231,10 +235,21 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
             onChange={(event) => setJsonl(event.target.value)} required spellCheck={false} />
           <div className="actions">
             <button disabled={busy}>Import dataset version</button>
-            <button type="button" className="secondary" disabled={busy} onClick={loadSample}>
+            <button type="button" className="secondary" disabled={busy} onClick={() => loadSample("outputs")}>
               Load five-case example
             </button>
           </div>
+          <details>
+            <summary>Trace evaluation examples</summary>
+            <div className="actions evidence-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => loadSample("rag")}>
+                Load RAG example
+              </button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => loadSample("agent")}>
+                Load agent and safety example
+              </button>
+            </div>
+          </details>
         </form>
       </div>
 

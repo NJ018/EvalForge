@@ -59,7 +59,7 @@ select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .status { display: inline-block; border-radius: 0.35rem; background: #eef1ef; color: #354840; font-size: 0.8rem; font-weight: 700; padding: 0.2rem 0.45rem; text-transform: capitalize; }
 .status-pass, .status-completed { background: #e1f2e7; color: #165c40; }
 .status-fail, .status-failed, .status-error, .status-blocked, .status-budget_exhausted { background: #fff0ed; color: #8b231a; }
-.status-queued, .status-running, .status-cancelling, .status-pending { background: #fff3d9; color: #674600; }
+.status-queued, .status-running, .status-cancelling, .status-pending, .status-insufficient_evidence { background: #fff3d9; color: #674600; }
 .draft-panel .target-fields, .panel details .target-fields { padding-top: 0.75rem; }
 .run-progress, .outcomes { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; margin: 0; }
 progress { accent-color: var(--accent); width: 100%; }
@@ -74,6 +74,18 @@ summary { cursor: pointer; font-weight: 650; width: fit-content; }
 .grade-list li { border-top: 1px solid var(--border); padding: 0.75rem 0 0.25rem; }
 .grade-list span { margin-inline-start: 0.6rem; }
 .grade-list p { margin: 0.25rem 0; }
+.evidence-actions { margin-block-start: 0.65rem; }
+.evidence-explorer > summary, .trace-upload > summary { font-size: 0.9rem; }
+.evidence-explorer[open] { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.8rem; }
+.evidence-assessment, .trace-upload { border-top: 1px solid var(--border); margin-block-start: 0.8rem; padding-block-start: 0.65rem; }
+.evidence-assessment h4, .trace-timeline h4 { margin: 0; }
+.evidence-metrics { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); font-size: 0.875rem; }
+.evidence-metrics dd { color: #4e6157; }
+button.evidence-link { padding: 0.25rem 0.5rem; font-size: 0.8rem; }
+.trace-timeline { padding-inline-start: 1.5rem; }
+.trace-timeline li + li { margin-block-start: 0.65rem; }
+.trace-timeline time { font-size: 0.8rem; color: #4e6157; }
+.trace-upload form { margin-block-start: 0.65rem; }
 blockquote { margin: 0.5rem 0; padding-inline-start: 0.7rem; border-inline-start: 3px solid var(--border); }
 pre { white-space: pre-wrap; margin: 0.5rem 0; padding: 0.65rem; border-radius: 0.4rem; background: #f3f6f4; overflow-wrap: anywhere; }
 

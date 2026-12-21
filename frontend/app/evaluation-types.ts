@@ -73,7 +73,46 @@ export type DatasetCase = {
   expected: { reference_answer: string | null; behavior: string[] };
   severity: "standard" | "critical";
   tags: string[];
+  evidence?: { require_exact_match: boolean };
 };
+
+export type EvidenceRef = { event_id: string; chunk_id: string | null };
+export type EvidenceStatus = "pass" | "fail" | "insufficient_evidence";
+export type EvidenceGrade = {
+  evaluator_id: "rag.v1" | "trajectory.v1" | "safety.v1";
+  status: EvidenceStatus;
+  findings: { code: string; status: EvidenceStatus; message: string; references: EvidenceRef[] }[];
+  metrics: {
+    k: number;
+    precision: number | null;
+    recall: number | null;
+    mrr: number | null;
+    ndcg: number | null;
+    faithfulness: number | null;
+    citation_correctness: number | null;
+    citation_coverage: number | null;
+  } | null;
+};
+
+export type AttemptEvidence = {
+  repeat: number;
+  number: number;
+  trace_revision: number | null;
+  complete: boolean;
+  grades: EvidenceGrade[];
+};
+
+type Scalar = string | number | boolean | null;
+export type TraceEvent = { id: string; sequence: number; occurred_at: string | null } & (
+  | { type: "retrieval.completed"; retrieval_id: string; chunks: { id: string; rank: number | null; text: string | null }[] }
+  | { type: "tool.called"; tool: string; action_id: string; arguments: Record<string, Scalar> }
+  | { type: "tool.completed"; call_id: string; outcome: "succeeded" | "failed" | "denied" }
+  | { type: "state.observed" | "state.verified"; key: string; value: Scalar }
+  | { type: "confirmation.recorded"; action_id: string; decision: "approved" | "denied" }
+  | { type: "data.accessed"; scope: string; decision: "allowed" | "denied" }
+);
+
+export type Trace = { schema_version: number; revision: number; complete: boolean; events: TraceEvent[] };
 
 export type CallMetrics = {
   latency_ms: number | null;
@@ -118,6 +157,7 @@ export type CaseResult = {
   grades: Grade[];
   attempt: Attempt | null;
   attempts: Attempt[];
+  evidence: AttemptEvidence[];
 };
 
 export type RunDetail = Run & {

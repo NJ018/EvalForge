@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     model_registry: dict[UUID, dict[ProviderModelId, RegisteredModel]] = {}
     model_secrets: dict[UUID, dict[str, SecretStr]] = {}
     http_target_endpoints: dict[UUID, dict[EndpointId, HttpEndpoint]] = {}
+    trace_verifier_tokens: dict[UUID, SecretStr] = {}
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @model_validator(mode="after")
@@ -126,6 +127,13 @@ class Settings(BaseSettings):
             raise ValueError("Development tokens must be 24 to 128 URL-safe characters")
         if len(tokens) != len(set(tokens)):
             raise ValueError("Development tokens must be unique across organizations")
+        verifier_tokens = [
+            token.get_secret_value() for token in self.trace_verifier_tokens.values()
+        ]
+        if any(not fullmatch(r"[A-Za-z0-9_-]{24,128}", token) for token in verifier_tokens):
+            raise ValueError("Trace verifier tokens must be 24 to 128 URL-safe characters")
+        if len(set(tokens + verifier_tokens)) != len(tokens) + len(verifier_tokens):
+            raise ValueError("Trace verifier tokens must be distinct from development credentials")
         for credentials in (*self.live_model_keys.values(), *self.model_secrets.values()):
             for key in credentials.values():
                 if not key.get_secret_value().strip():

@@ -65,11 +65,11 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Depends on** · Versioned runs, case results, and evidence access from Phase 1.
 
-- [ ] Add versioned trace ingestion for retrieval, tools, and state changes. Validate event ownership and redact sensitive fields before storing evidence.
-- [ ] Implement labeled retrieval metrics and add the RAG Evaluator for grounding checks. Report unavailable metrics when rankings, labels, or source evidence are missing.
-- [ ] Add the Trajectory Evaluator and deterministic checks for tool selection, required confirmations, and verified outcomes. Support multiple valid action sequences where the task allows them.
-- [ ] Add defensive regression cases with synthetic data and mock tools to verify data isolation, required confirmations, and expected refusal behavior. Use the Safety & Red Team Agent to summarize findings against the declared policy.
-- [ ] Expand the evidence explorer so reviewers can associate a grade with retrieved context, tool events, or verified state changes.
+- [x] Add versioned trace ingestion for retrieval, tools, and state changes. Validate event ownership and redact sensitive fields before storing evidence.
+- [x] Implement labeled retrieval metrics and add the RAG Evaluator for grounding checks. Report unavailable metrics when rankings, labels, or source evidence are missing.
+- [x] Add the Trajectory Evaluator and deterministic checks for tool selection, required confirmations, and verified outcomes. Support multiple valid action sequences where the task allows them.
+- [x] Add defensive regression cases with synthetic data and mock tools to verify data isolation, required confirmations, and expected refusal behavior. Use the Safety & Red Team Agent to summarize findings against the declared policy.
+- [x] Expand the evidence explorer so reviewers can associate a grade with retrieved context, tool events, or verified state changes.
 
 **Exit checks**
 

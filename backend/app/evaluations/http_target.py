@@ -58,6 +58,7 @@ async def execute_http_target(
     run_id: UUID,
     case: DatasetCase,
     repeat: int = 1,
+    attempt: int = 1,
 ) -> HttpTargetResponse:
     endpoint = approved_endpoint(settings, organization_id, target)
     if endpoint is None:
@@ -76,6 +77,7 @@ async def execute_http_target(
         "X-Eval-Run-ID": str(run_id),
         "X-Eval-Case-ID": case.id,
         "X-Eval-Repeat": str(repeat),
+        "X-Eval-Attempt": str(attempt),
     }
     if target.supports_idempotency and endpoint.supports_idempotency:
         headers["Idempotency-Key"] = f"{run_id}.{case.id}.{repeat}"

@@ -7,6 +7,7 @@ import { AccessForm, useAccess } from "../../access";
 import { errorMessage, post, request } from "../../api";
 import { isRunPending } from "../../evaluation-types";
 import type { Attempt, CaseResult, Catalog, Run, RunComparison, RunDetail } from "../../evaluation-types";
+import EvidenceExplorer from "./evidence-explorer";
 
 function dollars(value: string | null | undefined) {
   return value == null ? "Unavailable" : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
@@ -40,7 +41,9 @@ function AttemptTrace({ attempt }: { attempt: Attempt }) {
   );
 }
 
-function CaseCard({ result }: { result: CaseResult }) {
+function CaseCard({ result, runId, token, onTraceChange }: {
+  result: CaseResult; runId: string; token: string; onTraceChange: () => void;
+}) {
   const { case: example, attempt, grades, status } = result;
   return (
     <article className="panel case-card" id={`case-${example.id}`} aria-label={example.title}>
@@ -54,7 +57,9 @@ function CaseCard({ result }: { result: CaseResult }) {
           {example.expected.behavior.length > 0 && (
             <ul>{example.expected.behavior.map((item, index) => <li key={index}>{item}</li>)}</ul>
           )}
-          {example.expected.reference_answer === null ? <p>No reference answer.</p> : (
+          {example.expected.reference_answer === null ? <p>
+            {example.evidence?.require_exact_match === false ? "This case uses the declared evidence checks." : "No reference answer."}
+          </p> : (
             <pre>{example.expected.reference_answer || "(blank reference)"}</pre>
           )}
         </div>
@@ -99,6 +104,12 @@ function CaseCard({ result }: { result: CaseResult }) {
           {result.attempts.map((item) => <AttemptTrace key={`${item.repeat}-${item.number}`} attempt={item} />)}
         </ul>
       </details>}
+      {result.attempts.map((item) => <EvidenceExplorer
+        key={`${item.repeat}-${item.number}`} token={token} attempt={item}
+        path={`/runs/${runId}/cases/${encodeURIComponent(example.id)}/attempts/${item.repeat}/${item.number}/trace`}
+        review={result.evidence.find((entry) => entry.repeat === item.repeat && entry.number === item.number)}
+        onChange={onTraceChange}
+      />)}
       <details>
         <summary>Input messages</summary>
         {example.input.messages.map((message, index) => (
@@ -278,6 +289,8 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
                   const result = await post<Run>(`/runs/${runId}/rerun`, token);
                   router.push(`/runs/${result.id}`);
                 }, "Unable to rerun the evaluation.")}>Rerun frozen plan</button>}
+              {terminal && <button type="button" className="secondary" disabled={busy}
+                onClick={() => setRefresh((value) => value + 1)}>Refresh evidence</button>}
               <button type="button" className="secondary" disabled={busy}
                 onClick={() => void perform(async () => {
                   const exported = await request<RunDetail>(`/runs/${runId}/export`, token);
@@ -342,7 +355,8 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
         </section>
         {run.status === "completed" && <ComparisonPanel key={run.id} run={run} token={token} />}
         <h2>Case results</h2>
-        {run.cases.map((result) => <CaseCard key={result.case.id} result={result} />)}
+        {run.cases.map((result) => <CaseCard key={result.case.id} result={result} runId={runId} token={token}
+          onTraceChange={() => setRefresh((value) => value + 1)} />)}
       </div>
     </>
   );

@@ -29,7 +29,10 @@ from backend.app.evaluations.schemas import (
     RunManifest,
     RunStatus,
 )
+from backend.app.evidence.fixtures import fixture_trace
+from backend.app.evidence.service import TraceRedactor, append_trace
 from backend.app.gateway.base import GatewayError, ModelRequest, ModelResponse
+from backend.app.gateway.mock import MOCK_MODEL
 from backend.app.gateway.routing import model_gateway
 
 logger = logging.getLogger("evalforge.runner")
@@ -124,7 +127,7 @@ async def claim_next(session: AsyncSession) -> tuple[UUID, UUID] | None:
 
 
 def grade_status(grades: list[Grade]) -> CaseStatus:
-    if not grades or any(grade.status != "graded" or grade.passed is None for grade in grades):
+    if any(grade.status != "graded" or grade.passed is None for grade in grades):
         return "error"
     return "pass" if all(grade.passed for grade in grades) else "fail"
 
@@ -271,7 +274,13 @@ class RunExecution:
         try:
             if target.http is not None:
                 response = await execute_http_target(
-                    self.settings, self.organization_id, target.http, self.run_id, case, repeat
+                    self.settings,
+                    self.organization_id,
+                    target.http,
+                    self.run_id,
+                    case,
+                    repeat,
+                    number,
                 )
                 http_status = response.status_code
             else:
@@ -306,6 +315,16 @@ class RunExecution:
                 response.trace_id if isinstance(response, HttpTargetResponse) else None
             )
             attempt.error = error.model_dump() if error else None
+            if model_response and target.model_id == MOCK_MODEL and len(case.input.messages) == 1:
+                message = case.input.messages[0]
+                batch = fixture_trace(message.content) if message.role == "user" else None
+                if batch is not None:
+                    await append_trace(
+                        self.session,
+                        (self.run_id, case.id, number, repeat),
+                        batch,
+                        TraceRedactor(self.settings, self.organization_id),
+                    )
         self.record_cost(metrics)
         return attempt
 
@@ -320,7 +339,11 @@ class RunExecution:
         return True
 
     async def grade_attempt(self, case: DatasetCase, attempt: CaseAttempt) -> list[Grade] | None:
-        grades = [exact_match(attempt.output, case.expected.reference_answer)]
+        grades = (
+            [exact_match(attempt.output, case.expected.reference_answer)]
+            if case.evidence is None or case.evidence.require_exact_match
+            else []
+        )
         judge = self.manifest.judge
         if judge is not None:
             if attempt.judge_started_at is not None:
@@ -380,7 +403,7 @@ class RunExecution:
             )
             if grades is None:
                 return False
-            outcomes.append(grade_status(grades))
+            outcomes.append(grade_status(grades) if attempt.status == "succeeded" else "error")
             if repeat == 1:
                 async with self.session.begin():
                     if await self.locked_run() is None:
