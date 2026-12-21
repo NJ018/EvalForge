@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-Phase%203-blue)
+![Status](https://img.shields.io/badge/status-Phase%204-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status** · Phase 3 adds evidence-linked failure analysis, sanitized reports, reviewed regression drafts, and release gates for CI. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
+> **Project status** · Phase 4 adds judge calibration against human labels and bounded prompt optimization with held-out evaluation and approval. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
 
 ---
 
@@ -1530,6 +1530,24 @@ Use opaque IDs and approved excerpts. Ingestion redacts sensitive argument and s
 
 The authenticated API exposes `/api/v1/runs/{run_id}/report` and `/api/v1/runs/{run_id}/report/export?format=markdown`. Both accept an optional `baseline_run_id` for comparison. Review decisions and drafts use revision checks to prevent a stale edit from replacing a newer review.
 
+### 22.12 Calibrate a judge
+
+Apply migrations through `0007_refinement` and run the API and evaluation worker. In a project, open **Judge calibration** and save a JSON array of human labels. **Load calibration example** fills in synthetic pointwise and pairwise examples for the fixture model.
+
+1. For pointwise examples, set `kind` to `point` and supply `question`, `answer`, and a boolean `human_pass`. `human_score` and `reference` are optional. For pairwise examples, set `kind` to `pair` and supply `question`, `left_answer`, `right_answer`, and a `human_preference` of `left`, `right`, or `tie`. Each example needs a distinct `id`.
+2. Select the suite, judge model, rubric, pass threshold, and cost limit. Start the calibration. Each run freezes that configuration and records its grader versions, judgments, and coverage. Save a new suite when labels change.
+3. Review agreement, Cohen’s kappa, mean absolute score error, and the examples where judge and reviewer disagree. Each pair is judged in both orders. Swap disagreement measures how often the preference changes across complete pairs. First-position preference measures the share of decisive judgments that favor the first answer. Run another rubric against the same suite to compare results.
+
+### 22.13 Evaluate and approve a prompt change
+
+1. Register a direct-model target. Add its current system prompt and any fixed constraints. The runner appends those constraints to the system prompt in both baseline and candidate trials.
+2. Import separate development and held-out JSONL versions. Use `"split":"development"` or omit the split for development cases. Set `"split":"held_out"` on every case in the held-out version. Use distinct case IDs and inputs across the two versions. Held-out datasets are reserved for frozen optimization trials. **Prompt optimization examples** contains two synthetic versions for `mock/fixture-v1`.
+3. Run a development evaluation. Under **Prompt optimization**, select the completed run, choose the failures to address, select the held-out version, and set the round, candidate, and spending limits. Generate candidates, inspect their diffs and source cases, and evaluate them on the development version.
+4. Record the reason for choosing a graded candidate and freeze the selection. Run the held-out comparison once. New studies need fresh held-out inputs, even if those inputs were previously imported under a different version or dataset name. Compare the baseline and candidate’s pass rate, grading coverage, cost, latency, and regressions under the same evaluation policy. Generation receives the selected development evidence and prior development results only.
+5. Record explicit approval after a passing held-out comparison, then select **Save approved target revision**. This creates a versioned EvalForge target revision. Deployment to a customer system is a separate operation. Local authentication uses a shared organization token, so approvals record the decision, timestamp, and note at project scope.
+
+Live models used for calibration or optimization require `max_context_tokens` and `pricing` in `MODEL_REGISTRY`, including pricing for the baseline target and any configured judge. EvalForge reserves estimated cost using the declared context bound and requested output limit before queuing work. Study runs also reserve for the frozen attempt and repeat policy. Unknown usage blocks further spending in that study.
+
 ## 23. Security and privacy
 
 Security is a primary design constraint because EvalForge can process confidential prompts, customer data, traces, provider credentials, and adversarial inputs.
@@ -1770,11 +1788,11 @@ AI roles: Failure Analysis Agent, Report Generator.
 
 AI roles: Prompt Optimizer, Judge Calibration Agent.
 
-- [ ] Introduce human-labeled calibration datasets and judge agreement tracking.
-- [ ] Add pairwise bias and disagreement analysis.
-- [ ] Implement bounded prompt-candidate generation and evaluation on development cases.
-- [ ] Enforce held-out dataset separation and independent final comparison.
-- [ ] Add approval workflows, candidate diffs, and optimization budgets.
+- [x] Introduce human-labeled calibration datasets and judge agreement tracking.
+- [x] Add pairwise bias and disagreement analysis.
+- [x] Implement bounded prompt-candidate generation and evaluation on development cases.
+- [x] Enforce held-out dataset separation and independent final comparison.
+- [x] Add approval workflows, candidate diffs, and optimization budgets.
 
 **Exit criterion:** Proposed prompt improvements are measured against a compatible baseline, verified using held-out cases, and require human approval before any production change.
 

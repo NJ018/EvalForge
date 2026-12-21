@@ -67,6 +67,7 @@ class DatasetDraft(StrictModel):
 class GeneratedCase(DatasetCase):
     evidence: SkipJsonSchema[None] = None
     regression_source: SkipJsonSchema[None] = None
+    split: Literal["development"] = "development"
 
 
 class GeneratedDataset(StrictModel):

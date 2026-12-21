@@ -42,6 +42,11 @@ class StrictModel(BaseModel):
 
 
 JsonField = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")]
+Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+PromptConstraint = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
+DatasetSplit = Literal["development", "calibration", "held_out"]
 
 
 class HttpTargetOptions(StrictModel):
@@ -70,11 +75,19 @@ class HttpTargetConfig(HttpTargetOptions):
 class TargetRevisionCreate(StrictModel):
     model_id: ModelId | None = None
     http: HttpTargetOptions | None = None
+    system_prompt: Prompt | None = None
+    constraints: list[PromptConstraint] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def validate_target(self) -> Self:
         if (self.model_id is None) == (self.http is None):
             raise ValueError("Choose a model or an approved HTTP endpoint")
+        if self.http is not None and (self.system_prompt is not None or self.constraints):
+            raise ValueError("Prompt settings require a direct-model target")
+        if self.system_prompt is not None:
+            validate_db_text(self.system_prompt)
+        for constraint in self.constraints:
+            validate_db_text(constraint)
         return self
 
 
@@ -116,6 +129,7 @@ class DatasetCase(StrictModel):
     title: Name
     input: CaseInput
     expected: Expected
+    split: DatasetSplit = "development"
     severity: Literal["standard", "critical"] = "standard"
     tags: list[JsonField] = Field(default_factory=list, max_length=8)
     provenance: CaseProvenance | None = None
@@ -199,6 +213,8 @@ class TargetSnapshot(BaseModel):
     version: int
     model_id: str | None = None
     http: HttpTargetConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+    system_prompt: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    constraints: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class DatasetSnapshot(BaseModel):
@@ -207,6 +223,7 @@ class DatasetSnapshot(BaseModel):
     name: str
     version: int
     case_count: int
+    splits: list[DatasetSplit] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class JudgeConfig(StrictModel):
@@ -248,6 +265,13 @@ class RunCreate(StrictModel):
     baseline_run_id: UUID | None = None
 
 
+class PromptTrial(StrictModel):
+    study_id: UUID
+    candidate_id: UUID | None = None
+    stage: Literal["development", "held_out"]
+    system_prompt: Prompt | None = None
+
+
 class RunManifest(BaseModel):
     version: Literal[1] = 1
     target: TargetSnapshot
@@ -260,6 +284,7 @@ class RunManifest(BaseModel):
     release: ReleasePolicy = Field(default_factory=ReleasePolicy)
     baseline_run_id: UUID | None = None
     model_prices: dict[str, ModelPricing] = Field(default_factory=dict)
+    prompt_trial: PromptTrial | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ErrorInfo(BaseModel):

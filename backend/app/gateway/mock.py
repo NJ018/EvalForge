@@ -10,6 +10,10 @@ from backend.app.gateway.base import (
 )
 
 MOCK_MODEL = "mock/fixture-v1"
+REFINEMENT_FIXTURES = {
+    "Return the color code for the synthetic development card.": "blue",
+    "Return the color code for the synthetic validation card.": "green",
+}
 FIXTURES = {
     "arithmetic": ("What is 2 + 2?", "4"),
     "structured_output": ("Return JSON with status set to ready.", '{"status":"ready"}'),
@@ -22,12 +26,30 @@ class MockModelGateway:
         if request.model_id != MOCK_MODEL or request.secret_ref is not None:
             raise ValueError("The mock gateway requires its mock model and no secret reference")
         if request.response_format is not None:
+            text = (
+                mock_pairwise(request.messages[-1])
+                if request.response_format.__name__ == "PairJudgment"
+                else mock_judgment(request.messages[-1])
+            )
             return ModelResponse(
                 model_id=MOCK_MODEL,
-                text=mock_judgment(request.messages[-1]),
+                text=text,
                 input_tokens=0,
                 output_tokens=0,
             )
+        if request.messages[-1].role == "user":
+            fixture_color = REFINEMENT_FIXTURES.get(request.messages[-1].content)
+            if fixture_color is not None:
+                canonical = any(
+                    item.role == "system" and "Return the canonical fixture code" in item.content
+                    for item in request.messages
+                )
+                return ModelResponse(
+                    model_id=MOCK_MODEL,
+                    text=fixture_color if canonical else "unknown",
+                    input_tokens=0,
+                    output_tokens=0,
+                )
         for prompt, response in FIXTURES.values():
             if request.messages == [Message(role="user", content=prompt)]:
                 return ModelResponse(
@@ -66,6 +88,22 @@ def mock_judgment(message: Message) -> str:
             "evidence": output,
         }
     )
+
+
+def mock_pairwise(message: Message) -> str:
+    data = json.loads(message.content)
+    first, second, reference = data["first_answer"], data["second_answer"], data["reference"]
+    if first == second:
+        preference, reason = "tie", "The two fixture answers are identical."
+    elif reference is not None and ((first == reference) != (second == reference)):
+        preference = "first" if first == reference else "second"
+        reason = "Exactly one answer matches the fixture reference."
+    else:
+        preference, reason = (
+            "first",
+            "This fixture deliberately prefers the first displayed answer.",
+        )
+    return json.dumps({"preference": preference, "reason": reason})
 
 
 class MockTarget:

@@ -61,6 +61,8 @@ class TargetRevision(Base):
     version: Mapped[int]
     model_id: Mapped[str | None] = mapped_column(String(180))
     http_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    system_prompt: Mapped[str | None] = mapped_column(Text)
+    constraints: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
 
 
 class Dataset(Base):
@@ -178,4 +180,65 @@ class TraceBatch(Base):
     schema_version: Mapped[int]
     complete: Mapped[bool]
     events: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CalibrationSuite(Base):
+    __tablename__ = "calibration_suites"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    examples: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OptimizationStudy(Base):
+    __tablename__ = "optimization_studies"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    development_run_id: Mapped[UUID] = mapped_column(ForeignKey("evaluation_runs.id"))
+    held_out_version_id: Mapped[UUID] = mapped_column(ForeignKey("dataset_versions.id"), index=True)
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    source: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    selection: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    approval: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    held_out_baseline_id: Mapped[UUID | None] = mapped_column(ForeignKey("evaluation_runs.id"))
+    held_out_candidate_id: Mapped[UUID | None] = mapped_column(ForeignKey("evaluation_runs.id"))
+    promoted_revision_id: Mapped[UUID | None] = mapped_column(ForeignKey("target_revisions.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RefinementJob(Base):
+    __tablename__ = "refinement_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "(suite_id IS NULL) <> (study_id IS NULL)", name="ck_refinement_job_parent"
+        ),
+        Index("ix_refinement_jobs_queue", "status", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    suite_id: Mapped[UUID | None] = mapped_column(ForeignKey("calibration_suites.id"), index=True)
+    study_id: Mapped[UUID | None] = mapped_column(ForeignKey("optimization_studies.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PromptCandidate(Base):
+    __tablename__ = "prompt_candidates"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    study_id: Mapped[UUID] = mapped_column(ForeignKey("optimization_studies.id"), index=True)
+    generation_id: Mapped[UUID] = mapped_column(ForeignKey("refinement_jobs.id"))
+    prompt: Mapped[str] = mapped_column(Text)
+    rationale: Mapped[str] = mapped_column(Text)
+    source_case_ids: Mapped[list[str]] = mapped_column(JSONB)
+    development_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("evaluation_runs.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,0 +1,1 @@
+{"id":"held_card","title":"Synthetic held-out color card","split":"held_out","input":{"messages":[{"role":"user","content":"Return the color code for the synthetic validation card."}]},"expected":{"reference_answer":"green"},"provenance":{"type":"synthetic"}}

@@ -8,6 +8,7 @@ from backend.app.core.config import Settings
 from backend.app.core.logging import configure_logging
 from backend.app.evaluations.runner import drain_next
 from backend.app.gateway.mock import MockModelGateway, MockTarget
+from backend.app.refinement.worker import drain_refinement
 
 logger = logging.getLogger("evalforge.worker")
 
@@ -21,7 +22,8 @@ def run_fixture(fixture: str) -> dict[str, str | None]:
 async def drain_runs(settings: Settings) -> bool:
     engine = create_async_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     try:
-        return await drain_next(async_sessionmaker(engine, expire_on_commit=False), settings)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        return await drain_next(sessions, settings) or await drain_refinement(sessions, settings)
     finally:
         await engine.dispose()
 

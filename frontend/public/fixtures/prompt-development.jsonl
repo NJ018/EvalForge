@@ -1,0 +1,1 @@
+{"id":"development_card","title":"Synthetic development color card","split":"development","input":{"messages":[{"role":"user","content":"Return the color code for the synthetic development card."}]},"expected":{"reference_answer":"blue"},"provenance":{"type":"synthetic"}}

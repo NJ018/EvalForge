@@ -13,6 +13,8 @@ export type Target = {
   version: number;
   model_id: string | null;
   http?: HttpTargetOptions & { url: string; supports_idempotency: boolean };
+  system_prompt?: string;
+  constraints?: string[];
 };
 
 export type Dataset = {
@@ -21,6 +23,7 @@ export type Dataset = {
   name: string;
   version: number;
   case_count: number;
+  splits?: ("development" | "calibration" | "held_out")[];
 };
 
 type EvaluationError = { code: string; message: string };
@@ -52,6 +55,7 @@ export type Run = {
     budget: { max_duration_seconds: number | null; max_cost_usd: string | null };
     release: { minimum_pass_rate: number };
     baseline_run_id: string | null;
+    prompt_trial?: { study_id: string; stage: "development" | "held_out"; candidate_id: string | null; system_prompt: string | null };
   };
   rerun_of_id: string | null;
   created_at: string;
@@ -73,6 +77,7 @@ export type DatasetCase = {
   expected: { reference_answer: string | null; behavior: string[] };
   severity: "standard" | "critical";
   tags: string[];
+  split: "development" | "calibration" | "held_out";
   evidence?: { require_exact_match: boolean };
 };
 

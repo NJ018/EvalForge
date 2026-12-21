@@ -95,10 +95,10 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Depends on** · Versioned rubrics and judges, human-reviewed examples, and repeatable baseline comparisons.
 
-- [ ] Store calibration labels and measure judge agreement with human reviewers. Add the Judge Calibration Agent to summarize disagreements and pairwise position bias measured with swapped answer order.
-- [ ] Add the Prompt Optimizer to generate a bounded set of candidates tied to observed failures. Preserve target constraints and show reviewers the prompt diffs.
-- [ ] Evaluate candidates on development cases and enforce iteration and spending limits. Freeze the selected candidate before comparing it with the baseline on the held-out set.
-- [ ] Record the evidence behind candidate selection and require human approval before applying a prompt change to a customer system.
+- [x] Store calibration labels and measure judge agreement with human reviewers. Add the Judge Calibration Agent to summarize disagreements and pairwise position bias measured with swapped answer order.
+- [x] Add the Prompt Optimizer to generate a bounded set of candidates tied to observed failures. Preserve target constraints and show reviewers the prompt diffs.
+- [x] Evaluate candidates on development cases and enforce iteration and spending limits. Freeze the selected candidate before comparing it with the baseline on the held-out set.
+- [x] Record the evidence behind candidate selection and require human approval before saving the prompt as a new target revision. Deploying a revision to a customer system is a separate operation.
 
 **Exit checks**
 

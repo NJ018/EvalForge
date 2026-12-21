@@ -31,7 +31,7 @@ from backend.app.evaluations.schemas import (
 )
 from backend.app.evidence.fixtures import fixture_trace
 from backend.app.evidence.service import TraceRedactor, append_trace
-from backend.app.gateway.base import GatewayError, ModelRequest, ModelResponse
+from backend.app.gateway.base import GatewayError, Message, ModelRequest, ModelResponse
 from backend.app.gateway.mock import MOCK_MODEL
 from backend.app.gateway.routing import model_gateway
 
@@ -251,6 +251,11 @@ class RunExecution:
         self, case: DatasetCase, repeat: int, number: int
     ) -> CaseAttempt | None:
         target = self.manifest.target
+        trial = self.manifest.prompt_trial
+        system_prompt = trial.system_prompt if trial is not None else target.system_prompt
+        instructions = [system_prompt] if system_prompt else []
+        if target.constraints:
+            instructions.append("Required constraints\n" + "\n".join(target.constraints))
         async with self.session.begin():
             if not await self.allow_call():
                 return None
@@ -290,7 +295,12 @@ class RunExecution:
                 ).generate(
                     ModelRequest(
                         model_id=target.model_id,
-                        messages=case.input.messages,
+                        messages=[
+                            Message(role="system", content="\n\n".join(instructions)),
+                            *case.input.messages,
+                        ]
+                        if instructions
+                        else case.input.messages,
                         timeout_seconds=self.manifest.execution.timeout_seconds,
                         max_output_tokens=self.manifest.execution.max_output_tokens,
                     )
@@ -315,7 +325,12 @@ class RunExecution:
                 response.trace_id if isinstance(response, HttpTargetResponse) else None
             )
             attempt.error = error.model_dump() if error else None
-            if model_response and target.model_id == MOCK_MODEL and len(case.input.messages) == 1:
+            if (
+                model_response
+                and target.model_id == MOCK_MODEL
+                and not instructions
+                and len(case.input.messages) == 1
+            ):
                 message = case.input.messages[0]
                 batch = fixture_trace(message.content) if message.role == "user" else None
                 if batch is not None:

@@ -279,7 +279,8 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
   }
   const processed = totals.pass + totals.fail + totals.error;
   const terminal = !isRunPending(run.status);
-  const { target, dataset, deterministic_grader, judge, judge_grader, execution } = run.manifest;
+  const { target, dataset, deterministic_grader, judge, judge_grader, execution, prompt_trial } = run.manifest;
+  const systemPrompt = prompt_trial?.system_prompt ?? target.system_prompt;
 
   return (
     <>
@@ -295,7 +296,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
                   await post(`/runs/${runId}/cancel`, token);
                   setRefresh((value) => value + 1);
                 }, "Unable to cancel the evaluation.")}>Cancel run</button>}
-              {terminal && <button type="button" className="secondary" disabled={busy}
+              {terminal && !prompt_trial && <button type="button" className="secondary" disabled={busy}
                 onClick={() => void perform(async () => {
                   const result = await post<Run>(`/runs/${runId}/rerun`, token);
                   router.push(`/runs/${result.id}`);
@@ -344,6 +345,11 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
               <dt>Run ID</dt><dd><code>{run.id}</code></dd>
               {run.rerun_of_id && <><dt>Original run</dt><dd><Link href={`/runs/${run.rerun_of_id}`}>{run.rerun_of_id}</Link></dd></>}
               <dt>Target revision</dt><dd>{target.name} · v{target.version} · {target.model_id ?? target.http?.endpoint_id}</dd>
+              {prompt_trial && <><dt>Optimization trial</dt><dd>{prompt_trial.stage.replaceAll("_", " ")} · {prompt_trial.candidate_id ? "Candidate" : "Baseline"}</dd></>}
+              {systemPrompt && <><dt>System prompt</dt><dd><pre>{systemPrompt}</pre></dd></>}
+              {!!target.constraints?.length && <><dt>Fixed constraints</dt><dd><ul>{target.constraints.map(
+                (constraint, index) => <li key={index}>{constraint}</li>,
+              )}</ul></dd></>}
               {target.http && <><dt>HTTP target</dt><dd>POST {target.http.url}</dd>
                 <dt>Response path</dt><dd>{target.http.response_path}</dd></>}
               <dt>Dataset version</dt><dd>{dataset.name} · v{dataset.version}</dd>

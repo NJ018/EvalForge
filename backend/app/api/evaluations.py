@@ -46,6 +46,7 @@ from backend.app.evaluations.schemas import (
     DatasetCreate,
     DatasetImport,
     DatasetSnapshot,
+    DatasetSplit,
     EvaluationCatalog,
     HttpTargetConfig,
     RunComparison,
@@ -128,16 +129,20 @@ def target_snapshot(target: Target, revision: TargetRevision) -> TargetSnapshot:
         http=HttpTargetConfig.model_validate(revision.http_config)
         if revision.http_config
         else None,
+        system_prompt=revision.system_prompt,
+        constraints=revision.constraints,
     )
 
 
 def dataset_snapshot(dataset: Dataset, version: DatasetVersion) -> DatasetSnapshot:
+    splits: set[DatasetSplit] = {case.get("split", "development") for case in version.cases}
     return DatasetSnapshot(
         dataset_id=dataset.id,
         version_id=version.id,
         name=dataset.name,
         version=version.version,
         case_count=version.case_count,
+        splits=sorted(splits),
     )
 
 
@@ -188,6 +193,8 @@ async def create_target(
         version=1,
         model_id=payload.model_id,
         http_config=http.model_dump(mode="json") if http is not None else None,
+        system_prompt=payload.system_prompt,
+        constraints=payload.constraints,
     )
     session.add(revision)
     await session.commit()
@@ -207,18 +214,28 @@ async def revise_target(
     if target is None:
         raise ApiError(404, "target_not_found", "Target not found.")
     http = freeze_http_target(payload, request, actor)
+    revision = await add_target_revision(session, target.id, payload, http)
+    await session.commit()
+    return target_snapshot(target, revision)
+
+
+async def add_target_revision(
+    session: Session, target_id: UUID, payload: TargetRevisionCreate, http: HttpTargetConfig | None
+) -> TargetRevision:
     previous = await session.scalar(
-        select(func.max(TargetRevision.version)).where(TargetRevision.target_id == target.id)
+        select(func.max(TargetRevision.version)).where(TargetRevision.target_id == target_id)
     )
     revision = TargetRevision(
-        target_id=target.id,
+        target_id=target_id,
         version=(previous or 0) + 1,
         model_id=payload.model_id,
         http_config=http.model_dump(mode="json") if http is not None else None,
+        system_prompt=payload.system_prompt,
+        constraints=payload.constraints,
     )
     session.add(revision)
-    await session.commit()
-    return target_snapshot(target, revision)
+    await session.flush()
+    return revision
 
 
 async def save_dataset_version(
@@ -265,13 +282,13 @@ async def import_dataset_version(
     return await save_dataset_version(session, dataset, (previous or 0) + 1, cases)
 
 
-async def save_run(
+async def stage_run(
     session: Session,
     project_id: UUID,
     manifest: RunManifest,
     dataset: DatasetVersion,
     rerun_of_id: UUID | None = None,
-) -> RunRead:
+) -> EvaluationRun:
     run = EvaluationRun(
         project_id=project_id,
         target_revision_id=manifest.target.revision_id,
@@ -282,6 +299,17 @@ async def save_run(
     session.add(run)
     await session.flush()
     session.add_all([RunCase(run_id=run.id, case_id=case["id"]) for case in dataset.cases])
+    return run
+
+
+async def save_run(
+    session: Session,
+    project_id: UUID,
+    manifest: RunManifest,
+    dataset: DatasetVersion,
+    rerun_of_id: UUID | None = None,
+) -> RunRead:
+    run = await stage_run(session, project_id, manifest, dataset, rerun_of_id)
     await session.commit()
     return RunRead.model_validate(run)
 
@@ -311,6 +339,11 @@ async def create_run(
     if dataset is None:
         raise ApiError(404, "dataset_version_not_found", "Dataset version not found.")
     target_config = target_snapshot(*target)
+    data = dataset_snapshot(*dataset)
+    if "held_out" in data.splits:
+        raise ApiError(
+            422, "held_out_reserved", "Use a frozen optimization study to evaluate held-out cases."
+        )
     priced_models: list[AvailableModel] = []
     if target_config.http is not None:
         require_approved_endpoint(
@@ -336,7 +369,7 @@ async def create_run(
         )
     manifest = RunManifest(
         target=target_config,
-        dataset=dataset_snapshot(*dataset),
+        dataset=data,
         judge=payload.judge,
         judge_grader=RUBRIC_JUDGE if payload.judge else None,
         execution=payload.execution,
@@ -480,6 +513,12 @@ async def rerun(
     actor: Actor,
 ) -> RunRead:
     manifest = RunManifest.model_validate(run.manifest)
+    if manifest.prompt_trial is not None:
+        raise ApiError(
+            409,
+            "prompt_trial_reserved",
+            "Prompt trials follow the study's frozen workflow and budget.",
+        )
     if manifest.target.http is not None:
         require_approved_endpoint(
             manifest.target.http, request, actor, retries=manifest.execution.max_attempts > 1

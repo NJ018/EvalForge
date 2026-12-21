@@ -9,12 +9,16 @@ import type { Project } from "../../access";
 import { errorMessage, post, request } from "../../api";
 import type { Catalog, Dataset, HttpTargetOptions, Run, Target } from "../../evaluation-types";
 import DraftTools from "./draft-tools";
+import CalibrationPanel from "./calibration-panel";
+import OptimizationPanel from "./optimization-panel";
 
 const sampleRubric = "Award full credit when the response matches the reference answer. Abstain when the reference is missing.";
 const samplePaths = {
   outputs: "/fixtures/five-cases.jsonl",
   rag: "/fixtures/rag-evidence.jsonl",
   agent: "/fixtures/agent-evidence.jsonl",
+  development: "/fixtures/prompt-development.jsonl",
+  held_out: "/fixtures/prompt-held-out.jsonl",
 };
 
 export default function ProjectEvaluation({ projectId }: { projectId: string }) {
@@ -50,6 +54,11 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   const judgeModels = catalog?.models.filter((model) => model.supports_structured_output) ?? [];
   const selectedTarget = catalog?.targets.find((item) => item.revision_id === targetRevision);
 
+  function registerRevision(revised: Target) {
+    setCatalog((current) => current && { ...current, targets: [revised, ...current.targets] });
+    setTargetRevision(revised.revision_id);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     request<Catalog>(`${projectPath}/evaluation`, token, { signal: controller.signal })
@@ -83,14 +92,17 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
         case_id_field: String(form.get("case-id-field")) || null,
         response_path: String(form.get("response-path")),
         timeout_seconds: Number(form.get("http-timeout")),
-      } satisfies HttpTargetOptions } : { model_id: form.get("model") };
+      } satisfies HttpTargetOptions } : {
+        model_id: form.get("model"),
+        system_prompt: String(form.get("system-prompt") ?? "").trim() || null,
+        constraints: String(form.get("constraints") ?? "").split("\n").map((line) => line.trim()).filter(Boolean),
+      };
       const revised = await post<Target>(
         targetId ? `/targets/${targetId}/revisions` : `${projectPath}/targets`,
         token,
         targetId ? options : { ...options, name: form.get("name") },
       );
-      setCatalog((current) => current && { ...current, targets: [revised, ...current.targets] });
-      setTargetRevision(revised.revision_id);
+      registerRevision(revised);
       setNotice(`Saved ${revised.name} revision ${revised.version}.`);
     });
   }
@@ -105,7 +117,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
         datasetId ? { jsonl } : { jsonl, name: form.get("name") },
       );
       setCatalog((current) => current && { ...current, datasets: [imported, ...current.datasets] });
-      setDatasetVersion(imported.version_id);
+      if (!imported.splits?.includes("held_out")) setDatasetVersion(imported.version_id);
       setNotice(`Imported ${imported.case_count} cases into ${imported.name} v${imported.version}.`);
     });
   }
@@ -195,6 +207,15 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
             <select id="target-model" name="model" defaultValue={latestTarget?.model_id ?? undefined}>
               {catalog.models.map((model) => <option key={model.id} value={model.id}>{model.display_name ?? model.id}</option>)}
             </select>
+            <details>
+              <summary>System prompt settings</summary>
+              <div className="target-fields evidence-actions">
+                <label htmlFor="system-prompt">System prompt (optional)</label>
+                <textarea id="system-prompt" name="system-prompt" rows={4} maxLength={8000} defaultValue={latestTarget?.system_prompt} />
+                <label htmlFor="constraints">Fixed constraints (one per line)</label>
+                <textarea id="constraints" name="constraints" rows={3} maxLength={4008} defaultValue={latestTarget?.constraints?.join("\n")} />
+              </div>
+            </details>
           </div> : <div className="target-fields" key={`http-${targetId}`}>
             <label htmlFor="target-endpoint">Approved endpoint</label>
             <select id="target-endpoint" name="endpoint"
@@ -250,6 +271,17 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
               </button>
             </div>
           </details>
+          <details>
+            <summary>Prompt optimization examples</summary>
+            <div className="actions evidence-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => loadSample("development")}>
+                Load development prompt example
+              </button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => loadSample("held_out")}>
+                Load held-out prompt example
+              </button>
+            </div>
+          </details>
         </form>
       </div>
 
@@ -266,7 +298,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
           <label htmlFor="version">Dataset version</label>
           <select id="version" value={datasetVersion} required onChange={(event) => setDatasetVersion(event.target.value)}>
             <option value="">Select a dataset version</option>
-            {catalog.datasets.map((item) => <option key={item.version_id} value={item.version_id}>
+            {catalog.datasets.filter((item) => !item.splits?.includes("held_out")).map((item) => <option key={item.version_id} value={item.version_id}>
               {item.name} · v{item.version} · {item.case_count} cases
             </option>)}
           </select>
@@ -329,6 +361,9 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
       </div>
       <DraftTools projectPath={projectPath} token={token} models={judgeModels}
         targetRevision={targetRevision} datasetText={jsonl} onUseDraft={setJsonl} />
+      <CalibrationPanel projectPath={projectPath} token={token} models={judgeModels} />
+      <OptimizationPanel projectPath={projectPath} token={token} models={judgeModels} catalog={catalog}
+        onPromote={registerRevision} />
     </div>
   );
 }
