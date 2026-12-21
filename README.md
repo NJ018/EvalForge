@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-Phase%204-blue)
+![Status](https://img.shields.io/badge/status-Phase%205%20staging-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status** · Phase 4 adds judge calibration against human labels and bounded prompt optimization with held-out evaluation and approval. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
+> **Project status** · Phase 5 adds expiring tenant credentials, quotas, retention, audit history, and recovery drills for private staging. See [local setup](#22-local-development-and-configuration), the [operations guide](OPERATIONS.md), and the [implementation phases](PHASES.md).
 
 ---
 
@@ -1544,7 +1544,7 @@ Apply migrations through `0007_refinement` and run the API and evaluation worker
 2. Import separate development and held-out JSONL versions. Use `"split":"development"` or omit the split for development cases. Set `"split":"held_out"` on every case in the held-out version. Use distinct case IDs and inputs across the two versions. Held-out datasets are reserved for frozen optimization trials. **Prompt optimization examples** contains two synthetic versions for `mock/fixture-v1`.
 3. Run a development evaluation. Under **Prompt optimization**, select the completed run, choose the failures to address, select the held-out version, and set the round, candidate, and spending limits. Generate candidates, inspect their diffs and source cases, and evaluate them on the development version.
 4. Record the reason for choosing a graded candidate and freeze the selection. Run the held-out comparison once. New studies need fresh held-out inputs, even if those inputs were previously imported under a different version or dataset name. Compare the baseline and candidate’s pass rate, grading coverage, cost, latency, and regressions under the same evaluation policy. Generation receives the selected development evidence and prior development results only.
-5. Record explicit approval after a passing held-out comparison, then select **Save approved target revision**. This creates a versioned EvalForge target revision. Deployment to a customer system is a separate operation. Local authentication uses a shared organization token, so approvals record the decision, timestamp, and note at project scope.
+5. An organization administrator records explicit approval after a passing held-out comparison, then selects **Save approved target revision**. This creates a versioned EvalForge target revision. Deployment to a customer system is a separate operation. Approvals record the decision, timestamp, and note. The audit record includes the credential ID used for the approval.
 
 Live models used for calibration or optimization require `max_context_tokens` and `pricing` in `MODEL_REGISTRY`, including pricing for the baseline target and any configured judge. EvalForge reserves estimated cost using the declared context bound and requested output limit before queuing work. Study runs also reserve for the frozen attempt and repeat policy. Unknown usage blocks further spending in that study.
 
@@ -1727,6 +1727,8 @@ flowchart TB
 
 Deploy the API and workers independently so traffic and evaluation workload can scale separately. Use managed database backups, tested restoration procedures, health checks, controlled migrations, TLS, secrets management, and explicit operational alerts. Begin with a single region and limited tenants before introducing multi-region or high-availability complexity.
 
+Apply migration `0008_operations` for Phase 5. The private staging scope, named credential setup, supported limits, monitoring endpoints, and disaster-recovery drill are documented in the [operations guide](OPERATIONS.md).
+
 ### 26.3 Later production expansion
 
 Introduce dedicated trace ingestion, stronger sandbox isolation, separate resource pools, centralized model proxy, tenant-specific budgets, and expanded audit controls only as justified by actual usage and risk. Define service-level objectives after measuring real workloads. Do not promise a particular throughput or uptime before load testing and operational readiness assessment.
@@ -1798,11 +1800,11 @@ AI roles: Prompt Optimizer, Judge Calibration Agent.
 
 ### Phase 5: Production hardening and extensions
 
-- [ ] Refine tenant isolation, permissions, quotas, audit records, retention, backups, and disaster recovery.
-- [ ] Validate load behavior, worker recovery, cost enforcement, and monitoring.
-- [ ] Introduce coding-agent artifact evaluations only after the sandbox is hardened and reviewed.
+- [x] Refine tenant isolation, permissions, quotas, audit records, retention, backups, and disaster recovery.
+- [x] Validate concurrent admission, worker recovery, configured limits, and monitoring in a disposable staging environment.
+- [x] Document licensing, privacy, billing, support, and hosted acceptance requirements for a public SaaS launch.
+- [ ] Introduce coding-agent artifact evaluations after the sandbox is hardened and reviewed.
 - [ ] Evaluate proxy gateway deployment and additional integrations when demand warrants them.
-- [ ] Review licensing, privacy, billing, and support requirements before a public SaaS launch.
 
 **Exit criterion:** Deployment and data-handling controls are validated for the intended launch scope; operational limitations are documented and monitored.
 

@@ -2,19 +2,21 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.errors import ApiError
-from backend.app.core.security import Principal, require_principal
+from backend.app.core.operations import audit_event, project_quota
+from backend.app.core.security import Principal, require_admin, require_principal
 from backend.app.db.models import Organization, Project
 from backend.app.db.session import get_session
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 Actor = Annotated[Principal, Depends(require_principal)]
+Admin = Annotated[Principal, Depends(require_admin)]
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
@@ -43,16 +45,22 @@ class ProjectRead(BaseModel):
 
 
 @router.post("", response_model=ProjectRead, status_code=201)
-async def create_project(payload: ProjectCreate, actor: Actor, session: Session) -> Project:
-    # The authenticated organization is provisioned on first use in local development.
+async def create_project(
+    payload: ProjectCreate, actor: Actor, session: Session, request: Request
+) -> Project:
     organization = insert(Organization).values(id=actor.organization_id).on_conflict_do_nothing()
     await session.execute(organization)
+    await project_quota(
+        session, actor.organization_id, request.app.state.settings.organization_limits.projects
+    )
     project = Project(
         name=payload.name,
         description=payload.description,
         organization_id=actor.organization_id,
     )
     session.add(project)
+    await session.flush()
+    audit_event(session, "project.created", project.id)
     await session.commit()
     return project
 
@@ -69,8 +77,10 @@ async def list_projects(actor: Actor, session: Session) -> list[Project]:
 
 @router.get("/{project_id}", response_model=ProjectRead)
 async def get_project(project_id: UUID, actor: Actor, session: Session) -> Project:
-    query = select(Project).where(
-        Project.id == project_id, Project.organization_id == actor.organization_id
+    query = (
+        select(Project)
+        .where(Project.id == project_id, Project.organization_id == actor.organization_id)
+        .with_for_update(of=Project, key_share=True, read=True)
     )
     project = await session.scalar(query)
     if project is None:

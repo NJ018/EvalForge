@@ -50,6 +50,11 @@ class TraceRedactor:
     def __init__(self, settings: Settings, organization: UUID) -> None:
         secrets = [
             settings.dev_organization_tokens.get(organization),
+            *(
+                credential.token
+                for credential in settings.access_credentials.values()
+                if credential.organization_id == organization
+            ),
             settings.trace_verifier_tokens.get(organization),
             *settings.live_model_keys.get(organization, {}).values(),
             *settings.model_secrets.get(organization, {}).values(),

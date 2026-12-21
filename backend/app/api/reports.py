@@ -7,6 +7,7 @@ from fastapi import APIRouter, Response
 from backend.app.api.evaluations import ScopedRun, compatible_baseline, run_detail
 from backend.app.api.projects import Session
 from backend.app.core.errors import ApiError
+from backend.app.core.operations import audit_event
 from backend.app.db.models import CaseReview, EvaluationRun, RunCase
 from backend.app.evaluations.schemas import (
     TERMINAL_RUNS,
@@ -152,6 +153,7 @@ async def review_case(
     review.case_status = current.status
     review.evidence_revisions = [item.model_dump() for item in reviewed_revisions(current)]
     review.updated_at = datetime.now(UTC)
+    audit_event(session, "review.saved", run.project_id, run.id)
     await session.commit()
     return read_review_row(review)
 
@@ -196,5 +198,6 @@ async def save_regression_draft(
     )
     review.revision += 1
     review.updated_at = datetime.now(UTC)
+    audit_event(session, "regression_draft.saved", run.project_id, run.id)
     await session.commit()
     return read_review_row(review)

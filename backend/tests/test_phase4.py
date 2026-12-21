@@ -302,3 +302,6 @@ def test_optimizer_freezes_development_choice_and_requires_approval(workspace, m
     assert promoted.json()["system_prompt"] == candidate["prompt"]
     assert promoted.json()["constraints"] == revision["constraints"]
     assert client.post(f"{study_path}/promote", headers=headers).json() == promoted.json()
+    assert client.delete(path, headers=headers).status_code == 204
+    assert client.get(study_path, headers=headers).status_code == 404
+    assert client.get(f"/api/v1/runs/{trial_id}", headers=headers).status_code == 404

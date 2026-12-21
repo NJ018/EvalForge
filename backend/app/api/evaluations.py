@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from backend.app.api.projects import Actor, Session, get_project
 from backend.app.core.config import ModelPricing, Settings
 from backend.app.core.errors import ApiError
+from backend.app.core.operations import audit_event, reserve_draft_call, work_quota
 from backend.app.db.models import (
     CaseAttempt,
     Dataset,
@@ -197,6 +198,8 @@ async def create_target(
         constraints=payload.constraints,
     )
     session.add(revision)
+    await session.flush()
+    audit_event(session, "target.created", project.id, revision.id)
     await session.commit()
     return target_snapshot(target, revision)
 
@@ -209,12 +212,14 @@ async def revise_target(
         select(Target)
         .join(Project)
         .where(Target.id == target_id, Project.organization_id == actor.organization_id)
-        .with_for_update(of=Target)
+        .with_for_update(of=Project, read=True, key_share=True)
     )
     if target is None:
         raise ApiError(404, "target_not_found", "Target not found.")
+    await session.execute(select(Target.id).where(Target.id == target.id).with_for_update())
     http = freeze_http_target(payload, request, actor)
     revision = await add_target_revision(session, target.id, payload, http)
+    audit_event(session, "target.revised", target.project_id, revision.id)
     await session.commit()
     return target_snapshot(target, revision)
 
@@ -248,6 +253,8 @@ async def save_dataset_version(
         cases=[case.model_dump(mode="json") for case in cases],
     )
     session.add(version)
+    await session.flush()
+    audit_event(session, "dataset.imported", dataset.project_id, version.id)
     await session.commit()
     return dataset_snapshot(dataset, version)
 
@@ -271,10 +278,11 @@ async def import_dataset_version(
         select(Dataset)
         .join(Project)
         .where(Dataset.id == dataset_id, Project.organization_id == actor.organization_id)
-        .with_for_update(of=Dataset)
+        .with_for_update(of=Project, read=True, key_share=True)
     )
     if dataset is None:
         raise ApiError(404, "dataset_not_found", "Dataset not found.")
+    await session.execute(select(Dataset.id).where(Dataset.id == dataset.id).with_for_update())
     cases = parse_dataset(payload.jsonl)
     previous = await session.scalar(
         select(func.max(DatasetVersion.version)).where(DatasetVersion.dataset_id == dataset.id)
@@ -299,6 +307,7 @@ async def stage_run(
     session.add(run)
     await session.flush()
     session.add_all([RunCase(run_id=run.id, case_id=case["id"]) for case in dataset.cases])
+    audit_event(session, "run.queued", project_id, run.id)
     return run
 
 
@@ -309,6 +318,7 @@ async def save_run(
     dataset: DatasetVersion,
     rerun_of_id: UUID | None = None,
 ) -> RunRead:
+    await work_quota(session, project_id)
     run = await stage_run(session, project_id, manifest, dataset, rerun_of_id)
     await session.commit()
     return RunRead.model_validate(run)
@@ -388,6 +398,7 @@ async def scoped_run(run_id: UUID, session: Session, actor: Actor) -> Evaluation
         select(EvaluationRun)
         .join(Project)
         .where(EvaluationRun.id == run_id, Project.organization_id == actor.organization_id)
+        .with_for_update(of=Project, read=True, key_share=True)
     )
     if run is None:
         raise ApiError(404, "run_not_found", "Run not found.")
@@ -449,6 +460,8 @@ async def cancel_run(run: ScopedRun, session: Session) -> RunRead:
     current = await session.get_one(
         EvaluationRun, run.id, with_for_update=True, populate_existing=True
     )
+    if current.status in {"queued", "running"}:
+        audit_event(session, "run.cancel_requested", run.project_id, run.id)
     if current.status == "queued":
         await finish_run(session, current, "cancelled")
     elif current.status == "running":
@@ -546,6 +559,7 @@ async def draft_plan(
     if revision is None:
         raise ApiError(404, "target_revision_not_found", "Target revision not found.")
     require_model(payload.model_id, request, actor, structured_output=True)
+    await reserve_draft_call(session, project)
     return await plan_draft(
         request.app.state.settings,
         actor.organization_id,
@@ -558,10 +572,12 @@ async def draft_plan(
 async def draft_cases(
     payload: DatasetDraftRequest,
     project: ScopedProject,
+    session: Session,
     request: Request,
     actor: Actor,
 ) -> DatasetDraft:
     require_model(payload.model_id, request, actor, structured_output=True)
+    await reserve_draft_call(session, project)
     return await generate_cases(request.app.state.settings, actor.organization_id, payload)
 
 
@@ -569,8 +585,10 @@ async def draft_cases(
 async def review_cases(
     payload: ValidationRequest,
     project: ScopedProject,
+    session: Session,
     request: Request,
     actor: Actor,
 ) -> DatasetReview:
     require_model(payload.model_id, request, actor, structured_output=True)
+    await reserve_draft_call(session, project)
     return await validate_cases(request.app.state.settings, actor.organization_id, payload)

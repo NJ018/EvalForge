@@ -109,13 +109,14 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Depends on** · The workflows included in the intended launch scope have passed their acceptance checks.
 
-- [ ] Validate tenant isolation, quotas, retention and deletion, audit logging, and credential rotation for the intended deployment.
-- [ ] Exercise worker termination, queue duplication, provider failures, cancellation, and realistic evaluation concurrency in staging.
-- [ ] Test backup restoration and migration recovery. Configure health checks, operational alerts, and runbooks for failed jobs and provider outages.
-- [ ] Review licensing, privacy, billing, and support requirements for a public launch.
+- [x] Validate tenant isolation, quotas, retention and deletion, audit logging, and credential rotation in disposable staging.
+- [x] Exercise worker termination, queue duplication, simulated provider failures, cancellation, and concurrent evaluation admission in disposable staging.
+- [x] Test backup restoration and migration recovery. Add health probes, operational alert signals, and runbooks for failed jobs and provider outages.
+- [x] Document private staging scope, launch limits, and the licensing, privacy, billing, and support decisions required before a public launch.
+- [ ] Validate the hosted deployment and resolve public-launch decisions before admitting customers.
 - [ ] Consider coding-agent artifact evaluation after sandbox isolation has been validated. Evaluate a dedicated gateway proxy and additional integrations when demand justifies them.
 
 **Exit checks**
 
-- Staging demonstrates restore and worker recovery, tenant isolation, and enforcement of launch-scope limits with realistic fixtures.
-- The launch scope, operational limits, and deferred extensions are documented.
+- Disposable staging demonstrates restore and worker recovery, tenant isolation, and enforcement of launch-scope limits with synthetic fixtures.
+- The [operations guide](OPERATIONS.md) documents the tested scope, operational limits, and deferred extensions.

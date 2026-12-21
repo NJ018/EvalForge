@@ -13,8 +13,9 @@ from backend.app.api.evaluations import (
     stage_run,
     target_snapshot,
 )
-from backend.app.api.projects import Actor, Session
+from backend.app.api.projects import Actor, Admin, Session
 from backend.app.core.errors import ApiError
+from backend.app.core.operations import audit_event, work_quota
 from backend.app.db.models import (
     CalibrationSuite,
     Dataset,
@@ -89,6 +90,8 @@ async def create_suite(payload: SuiteCreate, project: ScopedProject, session: Se
         examples=payload.model_dump(mode="json")["examples"],
     )
     session.add(row)
+    await session.flush()
+    audit_event(session, "calibration_suite.created", project.id, row.id)
     await session.commit()
     return SuiteRead.model_validate(row, from_attributes=True)
 
@@ -155,8 +158,11 @@ async def start_calibration(
     calls = sum(2 if item["kind"] == "pair" else 1 for item in suite.examples)
     require_budget(reserve_call(model.id, limits, 1024) * calls, payload.max_cost_usd)
     manifest = CalibrationManifest(**payload.model_dump(), prices=limits)
+    await work_quota(session, project.id)
     job = RefinementJob(suite_id=suite.id, manifest=manifest.model_dump(mode="json"))
     session.add(job)
+    await session.flush()
+    audit_event(session, "calibration.queued", project.id, job.id)
     await session.commit()
     return calibration_read(suite, job)
 
@@ -301,6 +307,8 @@ async def create_study(
         source=source,
     )
     session.add(study)
+    await session.flush()
+    audit_event(session, "optimization.created", project.id, study.id)
     await session.commit()
     return study_read(study, manifest, [], [], {})
 
@@ -394,7 +402,11 @@ async def start_round(
     manifest = RoundManifest(
         count=payload.count, optimizer_model_id=config.optimizer_model_id, prices=config.prices
     )
-    session.add(RefinementJob(study_id=study.id, manifest=manifest.model_dump(mode="json")))
+    await work_quota(session, project.id)
+    job = RefinementJob(study_id=study.id, manifest=manifest.model_dump(mode="json"))
+    session.add(job)
+    await session.flush()
+    audit_event(session, "optimization.round_queued", project.id, job.id)
     await session.commit()
     return await view_study(session, study)
 
@@ -428,6 +440,7 @@ async def evaluate_candidate(
     dataset = await session.get_one(DatasetVersion, baseline.dataset.version_id)
     reserved = reserve_run(baseline, config.prices, dataset.case_count)
     require_reservation([reserved], spend)
+    await work_quota(session, project.id)
     manifest = trial_manifest(
         baseline,
         PromptTrial(
@@ -479,6 +492,7 @@ async def select_candidate(
         source_case_ids=candidate.source_case_ids,
         selected_at=datetime.now(UTC),
     ).model_dump(mode="json")
+    audit_event(session, "optimization.selected", project.id, candidate.id)
     await session.commit()
     return await view_study(session, study)
 
@@ -517,6 +531,7 @@ async def evaluate_held_out(study_id: UUID, project: ScopedProject, session: Ses
     )
     reserved = reserve_run(baseline, config.prices, dataset.case_count)
     require_reservation([reserved, reserved], spend)
+    await work_quota(session, project.id, slots=2)
     original = trial_manifest(
         baseline,
         PromptTrial(
@@ -549,6 +564,7 @@ async def approve_candidate(
     payload: ApprovalRequest,
     project: ScopedProject,
     session: Session,
+    admin: Admin,
 ) -> StudyRead:
     study = await get_study(session, project.id, study_id, lock=True)
     if study.approval is not None:
@@ -578,13 +594,14 @@ async def approve_candidate(
         held_out=compared,
         approved_at=datetime.now(UTC),
     ).model_dump(mode="json")
+    audit_event(session, "optimization.approved", project.id, study.id)
     await session.commit()
     return await view_study(session, study)
 
 
 @router.post("/optimization/{study_id}/promote", status_code=201)
 async def promote_candidate(
-    study_id: UUID, project: ScopedProject, session: Session
+    study_id: UUID, project: ScopedProject, session: Session, admin: Admin
 ) -> TargetSnapshot:
     study = await get_study(session, project.id, study_id, lock=True)
     if study.approval is None:
@@ -621,5 +638,6 @@ async def promote_candidate(
         None,
     )
     study.promoted_revision_id = revision.id
+    audit_event(session, "optimization.promoted", project.id, revision.id)
     await session.commit()
     return target_snapshot(target, revision)

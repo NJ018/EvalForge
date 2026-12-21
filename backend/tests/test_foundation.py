@@ -46,6 +46,20 @@ def test_development_credentials_are_rejected_in_production_config() -> None:
     assert credential not in str(exc.value)
 
 
+def test_staging_environment_ignores_local_credential_file(tmp_path, monkeypatch) -> None:
+    env_file = tmp_path / "development.env"
+    org = uuid4()
+    env_file.write_text(f'DEV_ORGANIZATION_TOKENS={{"{org}":"a-valid-development-token-value"}}\n')
+    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.setenv("DEV_ORGANIZATION_TOKENS", "{}")
+    settings = Settings(
+        _env_file=env_file,
+        database_url="postgresql+asyncpg://test@127.0.0.1:1/test",
+        redis_url="redis://127.0.0.1:1/0",
+    )
+    assert settings.dev_organization_tokens == {}
+
+
 def test_invalid_frontend_origin_is_rejected() -> None:
     with pytest.raises(ValidationError, match="FRONTEND_ORIGIN"):
         local_settings(frontend_origin="https://example.test/path")

@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
-from backend.app.api import evaluations, health, projects, refinement, reports, traces
+from backend.app.api import evaluations, health, operations, projects, refinement, reports, traces
 from backend.app.core.config import Settings
 from backend.app.core.errors import (
     ApiError,
@@ -83,7 +83,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[str(settings.frontend_origin).removesuffix("/")],
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "X-Eval-Verification-Token"],
         expose_headers=["X-Request-ID"],
     )
@@ -93,6 +93,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(traces.router)
     app.include_router(reports.router)
     app.include_router(refinement.router)
+    app.include_router(operations.router)
     return app
 
 

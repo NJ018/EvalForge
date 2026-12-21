@@ -4,14 +4,14 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from backend.app.core.errors import ApiError
-from backend.app.db.models import EvaluationRun
 
 router = APIRouter(prefix="/health", tags=["health"])
+SCHEMA_REVISION = "0008_operations"
 
 
 @router.get("/live")
@@ -26,7 +26,13 @@ async def ready(request: Request) -> dict[str, Literal["ready"]]:
     try:
         async with timeout(3):
             async with engine.connect() as connection:
-                await connection.execute(select(EvaluationRun.id).limit(1))
+                revisions = await connection.scalars(
+                    text("SELECT version_num FROM alembic_version")
+                )
+                if set(revisions) != {SCHEMA_REVISION}:
+                    raise ApiError(
+                        503, "schema_revision_mismatch", "Apply the expected database migration."
+                    )
             await redis.ping()
     except (SQLAlchemyError, RedisError, OSError, TimeoutError) as exc:
         raise ApiError(503, "service_unavailable", "A required service is unavailable.") from exc

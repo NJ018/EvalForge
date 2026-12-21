@@ -74,7 +74,7 @@ export function AccessForm() {
   return (
     <form className="panel connect" onSubmit={submit}>
       {error && <p className="alert" role="alert">{error}</p>}
-      <label htmlFor="token">Development access token</label>
+      <label htmlFor="token">Access token</label>
       <input id="token" name="token" type="password" autoComplete="off" required />
       <button disabled={busy}>{busy ? "Connecting…" : "Connect"}</button>
     </form>

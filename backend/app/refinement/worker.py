@@ -48,7 +48,12 @@ async def claim_job(session: AsyncSession) -> UUID | None:
                 RefinementJob.status == "running",
                 RefinementJob.lease_expires_at <= func.now(),
             )
-            .values(status="failed", lease_expires_at=None, error=interrupted.model_dump())
+            .values(
+                status="failed",
+                lease_expires_at=None,
+                finished_at=func.now(),
+                error=interrupted.model_dump(),
+            )
         )
         job = await session.scalar(
             select(RefinementJob)
@@ -70,6 +75,7 @@ def finish(job: RefinementJob, error: ErrorInfo | None = None) -> None:
     job.status = "failed" if error else "completed"
     job.error = error.model_dump() if error else None
     job.lease_expires_at = None
+    job.finished_at = datetime.now(UTC)
 
 
 async def run_calibration(

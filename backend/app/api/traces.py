@@ -7,6 +7,7 @@ from backend.app.api.evaluations import ScopedRun
 from backend.app.api.projects import Actor, Session
 from backend.app.core.config import Settings
 from backend.app.core.errors import ApiError
+from backend.app.core.operations import audit_event
 from backend.app.evidence.schemas import TraceAppend, TraceRead, TraceReceipt
 from backend.app.evidence.service import (
     TraceRedactor,
@@ -50,6 +51,7 @@ async def ingest_trace(
         payload,
         TraceRedactor(settings, actor.organization_id),
     )
+    audit_event(session, "trace.append_requested", run.project_id, run.id)
     await session.commit()
     return receipt
 
