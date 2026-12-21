@@ -27,7 +27,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
-      - run: uv run --locked mypy backend/app
+      - run: uv run --locked mypy backend/app backend/cli.py
       - run: docker compose up -d --wait
       - run: uv run --locked alembic upgrade head
       - run: uv run --locked alembic check

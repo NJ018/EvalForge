@@ -28,9 +28,10 @@ from backend.app.evaluations.authoring import (
     plan_draft,
     validate_cases,
 )
-from backend.app.evaluations.evidence import final_attempts, with_evidence
+from backend.app.evaluations.evidence import with_evidence
 from backend.app.evaluations.http_target import approved_endpoint
 from backend.app.evaluations.results import (
+    compare_results,
     compatibility_issues,
     release_result,
     run_metrics,
@@ -41,7 +42,6 @@ from backend.app.evaluations.schemas import (
     TERMINAL_RUNS,
     AttemptRead,
     CaseRead,
-    ComparisonCase,
     DatasetCase,
     DatasetCreate,
     DatasetImport,
@@ -459,34 +459,7 @@ async def compare_run(
     baseline = await compatible_baseline(session, run.project_id, manifest, baseline_id)
     current = await run_detail(run, session)
     prior = await run_detail(baseline, session)
-    prior_cases = {case.case.id: case for case in prior.cases}
-    changes = []
-    for case in current.cases:
-        previous = prior_cases[case.case.id]
-        old = final_attempts(previous)
-        new = final_attempts(case)
-        old_outputs = [item.output for item in old]
-        new_outputs = [item.output for item in new]
-        old_grades = [[(grade.status, grade.score) for grade in item.grades or []] for item in old]
-        new_grades = [[(grade.status, grade.score) for grade in item.grades or []] for item in new]
-        if (previous.status, old_outputs, old_grades) != (case.status, new_outputs, new_grades):
-            changes.append(
-                ComparisonCase(
-                    case_id=case.case.id,
-                    title=case.case.title,
-                    baseline_status=previous.status,
-                    candidate_status=case.status,
-                    baseline_outputs=old_outputs,
-                    candidate_outputs=new_outputs,
-                )
-            )
-    return RunComparison(
-        baseline_run_id=baseline_id,
-        candidate_run_id=run.id,
-        baseline_pass_rate=prior.result.planned_case_pass_rate,
-        candidate_pass_rate=current.result.planned_case_pass_rate,
-        changed_cases=changes,
-    )
+    return compare_results(current, prior)
 
 
 @router.get("/runs/{run_id}/export")

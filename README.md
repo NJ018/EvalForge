@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-Phase%202-blue)
+![Status](https://img.shields.io/badge/status-Phase%203-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status** · Phase 2 adds versioned traces, labeled RAG evaluation, verified agent outcomes, and defensive safety regression fixtures. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
+> **Project status** · Phase 3 adds evidence-linked failure analysis, sanitized reports, reviewed regression drafts, and release gates for CI. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
 
 ---
 
@@ -1405,7 +1405,7 @@ Run the checks against dedicated test instances. The tests use synthetic project
 ```bash
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked mypy backend/app
+uv run --locked mypy backend/app backend/cli.py
 uv run --locked alembic check
 EVALFORGE_INTEGRATION=1 uv run --locked pytest
 npm --prefix frontend run lint
@@ -1520,6 +1520,15 @@ Use the same `action_id` for a confirmation and its matching call. A changed too
 For independently verified state, configure `TRACE_VERIFIER_TOKENS` as a JSON map of organization UUIDs to separate verifier tokens. Give the token to the independent observer and send it as `X-Eval-Verification-Token` alongside the organization credential on batches with `state.verified` events. Use `state.observed` for state reported by the target. The trajectory evaluator compares expected outcomes against verified observations recorded after the action.
 
 Use opaque IDs and approved excerpts. Ingestion redacts sensitive argument and state fields, recognized credential text, and credentials configured for the organization before storing events. A trace can contain up to 100 events and 64 KB of redacted evidence.
+
+### 22.11 Review failures and export a run report
+
+1. Open **Failure analysis and report** after a run finishes. Findings group recorded symptoms by subsystem. Follow a case or trace link to review the supporting observations. Hypotheses and follow-up experiments are labeled separately from observed results.
+2. Use **Baseline comparison** to select a compatible completed run. The report includes pass rate and grading coverage changes, regressions, improvements, and newly blocked or resolved critical cases. Cost and latency deltas are available when both runs recorded the required metrics.
+3. Download the sanitized report as Markdown or JSON. The report uses case aliases and includes aggregate metrics, release results, and static failure summaries. Use **Export JSON** in the main run panel for a full evidence export inside the organization.
+4. Open **Review failure** on a failed case. Save a decision, then select **Create regression draft** after confirming the failure. Review and edit the draft's JSONL, save it, and download it for explicit import through the dataset editor. The draft records its source run and case. If trace evidence changes after confirmation, review the new evidence before editing the draft.
+
+The authenticated API exposes `/api/v1/runs/{run_id}/report` and `/api/v1/runs/{run_id}/report/export?format=markdown`. Both accept an optional `baseline_run_id` for comparison. Review decisions and drafts use revision checks to prevent a stale edit from replacing a newer review.
 
 ## 23. Security and privacy
 
@@ -1656,9 +1665,22 @@ flowchart LR
 
 Run mocked tests on every pull request. Paid live-model tests should be explicitly enabled, budgeted, isolated, and separated from ordinary CI to avoid unexpected expenses and flaky builds. Maintain a stable calibration suite and evaluate judge changes deliberately. CI logs must not expose private datasets or credentials, and untrusted fork workflows must not receive production secrets.
 
-### 25.4 Intended CLI integration
+### 25.4 Evaluation gates in CI
 
-A small CLI can later submit evaluation plans, poll status, export results, and exit with documented codes for a passed gate, a failed gate, or an operational error. An incomplete or unavailable evaluation should never be reported as a successful gate. A CI integration must use scoped credentials and safe artifact exports.
+Use the API and worker in an isolated evaluation environment. Set `EVALFORGE_TOKEN` from the organization's scoped bearer credential in your CI secret store and `EVALFORGE_API_URL` to the API address. The CLI accepts a JSON submission spec with `target_revision_id`, `dataset_version_id`, and optional judge, execution, budget, release, and baseline settings.
+
+```bash
+uv run --locked python -m backend.cli --timeout 300 run \
+  --project-id "$EVALFORGE_PROJECT_ID" --spec evalforge-run.json > evalforge-gate.json
+```
+
+Use the command as a required step of the release job and preserve its exit code. The CLI writes the submitted run ID to standard error and the gate outcome as JSON to standard output. For an existing run, use `python -m backend.cli wait --run-id "$EVALFORGE_RUN_ID"`. The API for polling without downloading case contents is `GET /api/v1/runs/{run_id}/gate`.
+
+| Exit code | Outcome | Meaning |
+| --- | --- | --- |
+| `0` | `passed` | The run completed and passed its release gates. |
+| `1` | `blocked` | The run completed and a release gate blocked it. |
+| `2` | `operational_error` | Execution stopped before completion, the wait timed out, or the API request failed. |
 
 ## 26. Deployment architecture
 
@@ -1736,11 +1758,11 @@ AI roles: RAG Evaluator, Trajectory Evaluator, Safety & Red Team Agent.
 
 AI roles: Failure Analysis Agent, Report Generator.
 
-- [ ] Define failure taxonomy and evidence-linked findings.
-- [ ] Implement regression clustering and cause hypotheses.
-- [ ] Build human-readable reports from deterministic metrics.
-- [ ] Add review workflows and failure-to-test-case conversion.
-- [ ] Introduce a CI-friendly API/CLI evaluation gate and sanitized report export.
+- [x] Define failure taxonomy and evidence-linked findings.
+- [x] Implement regression clustering and cause hypotheses.
+- [x] Build human-readable reports from deterministic metrics.
+- [x] Add review workflows and failure-to-test-case conversion.
+- [x] Introduce a CI-friendly API/CLI evaluation gate and sanitized report export.
 
 **Exit criterion:** A developer can identify important changed cases, inspect supporting evidence, and obtain actionable debugging recommendations without trusting invented statistics.
 

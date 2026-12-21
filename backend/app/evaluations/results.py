@@ -7,7 +7,10 @@ from backend.app.evaluations.schemas import (
     TERMINAL_RUNS,
     CallMetrics,
     CaseRead,
+    ComparisonCase,
     ReleaseResult,
+    RunComparison,
+    RunDetail,
     RunManifest,
     RunMetrics,
     RunRead,
@@ -122,3 +125,56 @@ def compatibility_issues(current: RunManifest, baseline: RunManifest) -> list[st
     if current.execution != baseline.execution or target_timeout != baseline_timeout:
         issues.append("The execution policies differ.")
     return issues
+
+
+def comparison_signature(case: CaseRead) -> tuple[object, ...]:
+    attempts = final_attempts(case)
+    keys = {(attempt.repeat, attempt.number) for attempt in attempts}
+    evidence = [
+        (
+            item.repeat,
+            item.complete,
+            [
+                (
+                    grade.evaluator_id,
+                    grade.status,
+                    [(finding.code, finding.status) for finding in grade.findings],
+                    grade.metrics,
+                )
+                for grade in item.grades
+            ],
+        )
+        for item in case.evidence
+        if (item.repeat, item.number) in keys and item.grades
+    ]
+    return (
+        case.status,
+        [item.output for item in attempts],
+        [[(grade.status, grade.score) for grade in item.grades or []] for item in attempts],
+        evidence,
+    )
+
+
+def compare_results(current: RunDetail, prior: RunDetail) -> RunComparison:
+    prior_cases = {case.case.id: case for case in prior.cases}
+    changes = []
+    for case in current.cases:
+        previous = prior_cases[case.case.id]
+        if comparison_signature(previous) != comparison_signature(case):
+            changes.append(
+                ComparisonCase(
+                    case_id=case.case.id,
+                    title=case.case.title,
+                    baseline_status=previous.status,
+                    candidate_status=case.status,
+                    baseline_outputs=[item.output for item in final_attempts(previous)],
+                    candidate_outputs=[item.output for item in final_attempts(case)],
+                )
+            )
+    return RunComparison(
+        baseline_run_id=prior.id,
+        candidate_run_id=current.id,
+        baseline_pass_rate=prior.result.planned_case_pass_rate,
+        candidate_pass_rate=current.result.planned_case_pass_rate,
+        changed_cases=changes,
+    )

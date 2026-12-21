@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AccessForm, useAccess } from "../../access";
-import { errorMessage, post, request } from "../../api";
+import { errorMessage, post, request, saveDownload } from "../../api";
 import { isRunPending } from "../../evaluation-types";
 import type { Attempt, CaseResult, Catalog, Run, RunComparison, RunDetail } from "../../evaluation-types";
-import EvidenceExplorer from "./evidence-explorer";
+import ReviewPanel from "./case-review";
+import EvidenceExplorer, { traceAnchor } from "./evidence-explorer";
+import ReportPanel from "./run-report";
 
 function dollars(value: string | null | undefined) {
   return value == null ? "Unavailable" : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
@@ -41,10 +43,11 @@ function AttemptTrace({ attempt }: { attempt: Attempt }) {
   );
 }
 
-function CaseCard({ result, runId, token, onTraceChange }: {
-  result: CaseResult; runId: string; token: string; onTraceChange: () => void;
+function CaseCard({ result, runId, token, terminal, onTraceChange }: {
+  result: CaseResult; runId: string; token: string; terminal: boolean; onTraceChange: () => void;
 }) {
   const { case: example, attempt, grades, status } = result;
+  const casePath = `/runs/${runId}/cases/${encodeURIComponent(example.id)}`;
   return (
     <article className="panel case-card" id={`case-${example.id}`} aria-label={example.title}>
       <div className="panel-header">
@@ -106,7 +109,8 @@ function CaseCard({ result, runId, token, onTraceChange }: {
       </details>}
       {result.attempts.map((item) => <EvidenceExplorer
         key={`${item.repeat}-${item.number}`} token={token} attempt={item}
-        path={`/runs/${runId}/cases/${encodeURIComponent(example.id)}/attempts/${item.repeat}/${item.number}/trace`}
+        anchorId={traceAnchor(example.id, item.repeat, item.number)}
+        path={`${casePath}/attempts/${item.repeat}/${item.number}/trace`}
         review={result.evidence.find((entry) => entry.repeat === item.repeat && entry.number === item.number)}
         onChange={onTraceChange}
       />)}
@@ -116,11 +120,14 @@ function CaseCard({ result, runId, token, onTraceChange }: {
           <div key={index}><strong>{message.role}</strong><pre>{message.content}</pre></div>
         ))}
       </details>
+      {terminal && (status === "fail" || status === "error") && <ReviewPanel casePath={casePath} token={token} />}
     </article>
   );
 }
 
-function ComparisonPanel({ run, token }: { run: RunDetail; token: string }) {
+function ComparisonPanel({ run, token, onCompare }: {
+  run: RunDetail; token: string; onCompare: (baseline: string) => void;
+}) {
   const [baselines, setBaselines] = useState<Run[]>([]);
   const [baseline, setBaseline] = useState(run.manifest.baseline_run_id ?? "");
   const [comparison, setComparison] = useState<RunComparison | null>(null);
@@ -144,9 +151,11 @@ function ComparisonPanel({ run, token }: { run: RunDetail; token: string }) {
     setComparison(null);
     setError("");
     try {
-      setComparison(await request<RunComparison>(
+      const result = await request<RunComparison>(
         `/runs/${run.id}/comparison?baseline_run_id=${encodeURIComponent(baseline)}`, token,
-      ));
+      );
+      setComparison(result);
+      onCompare(result.baseline_run_id);
     } catch (err) {
       setError(errorMessage(err, "Unable to compare runs."));
     } finally {
@@ -161,6 +170,7 @@ function ComparisonPanel({ run, token }: { run: RunDetail; token: string }) {
       setBaseline(event.target.value);
       setComparison(null);
       setError("");
+      onCompare(run.manifest.baseline_run_id ?? "");
     }}>
       <option value="">Choose a baseline</option>
       {run.manifest.baseline_run_id && !baselines.some((item) => item.id === run.manifest.baseline_run_id) && (
@@ -194,7 +204,7 @@ function ComparisonPanel({ run, token }: { run: RunDetail; token: string }) {
 
 export default function RunView({ runId }: { runId: string }) {
   const { token } = useAccess();
-  return token ? <RunResults token={token} runId={runId} /> : (
+  return token ? <RunResults key={runId} token={token} runId={runId} /> : (
     <>
       <Link className="back-link" href="/">Projects</Link>
       <h1>Evaluation run</h1>
@@ -210,6 +220,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [reportBaseline, setReportBaseline] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -294,12 +305,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
               <button type="button" className="secondary" disabled={busy}
                 onClick={() => void perform(async () => {
                   const exported = await request<RunDetail>(`/runs/${runId}/export`, token);
-                  const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }));
-                  const link = document.createElement("a");
-                  link.href = url;
-                  link.download = `evalforge-${runId}.json`;
-                  link.click();
-                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  saveDownload(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }), `evalforge-${runId}.json`);
                 }, "Unable to export the evaluation.")}>Export JSON</button>
             </div>
           </div>
@@ -353,9 +359,11 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
             </dl>
           </details>
         </section>
-        {run.status === "completed" && <ComparisonPanel key={run.id} run={run} token={token} />}
+        {run.status === "completed" && <ComparisonPanel key={run.id} run={run} token={token} onCompare={setReportBaseline} />}
+        {terminal && <ReportPanel key={`${run.id}-${reportBaseline}-${refresh}`} runId={runId} token={token}
+          baseline={reportBaseline} refresh={refresh} />}
         <h2>Case results</h2>
-        {run.cases.map((result) => <CaseCard key={result.case.id} result={result} runId={runId} token={token}
+        {run.cases.map((result) => <CaseCard key={result.case.id} result={result} runId={runId} token={token} terminal={terminal}
           onTraceChange={() => setRefresh((value) => value + 1)} />)}
       </div>
     </>

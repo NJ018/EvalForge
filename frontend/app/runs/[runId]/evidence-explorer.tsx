@@ -70,6 +70,7 @@ function EventContent({ event, chunk }: { event: TraceEvent; chunk?: string | nu
 }
 
 type Props = {
+  anchorId: string;
   path: string;
   token: string;
   attempt: Attempt;
@@ -77,7 +78,11 @@ type Props = {
   onChange: () => void;
 };
 
-export default function EvidenceExplorer({ path, token, attempt, review, onChange }: Props) {
+export function traceAnchor(caseId: string, repeat: number, attempt: number) {
+  return `trace-${caseId}-${repeat}-${attempt}`;
+}
+
+export default function EvidenceExplorer({ anchorId, path, token, attempt, review, onChange }: Props) {
   const [trace, setTrace] = useState<Trace | null>(null);
   const [focus, setFocus] = useState<EvidenceRef | null>(null);
   const [batch, setBatch] = useState("");
@@ -132,7 +137,7 @@ export default function EvidenceExplorer({ path, token, attempt, review, onChang
     ? trace.events.filter((event) => !focus || event.id === focus.event_id)
     : [];
 
-  return <details className="evidence-explorer">
+  return <details className="evidence-explorer" id={anchorId}>
     <summary>Trace evidence · Repeat {attempt.repeat}, attempt {attempt.number}{revision != null && ` · ${review?.complete ? "Sealed" : "Incomplete"}`}</summary>
     {review?.grades.map((grade) => <section className="evidence-assessment" key={grade.evaluator_id}>
       <div className="panel-header">

@@ -120,6 +120,14 @@ class DatasetCase(StrictModel):
     tags: list[JsonField] = Field(default_factory=list, max_length=8)
     provenance: CaseProvenance | None = None
     evidence: EvidencePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    regression_source: RegressionSource | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class RegressionSource(StrictModel):
+    run_id: UUID
+    case_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")]
 
 
 class CaseProvenance(StrictModel):

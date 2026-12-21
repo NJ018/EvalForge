@@ -196,3 +196,57 @@ export type RunComparison = {
     candidate_outputs: (string | null)[];
   }[];
 };
+
+export type RunReport = {
+  run_id: string;
+  status: RunStatus;
+  cases: { total: number; passed: number; failed: number; errors: number; skipped: number; pending: number; running: number };
+  release: RunDetail["result"];
+  metrics: RunDetail["metrics"];
+  findings: {
+    code: string;
+    category: string;
+    observation: string;
+    severity: "standard" | "critical";
+    affected_case_ids: string[];
+    hypothesis: string | null;
+    confidence: "limited" | "moderate" | null;
+    suggested_experiment: string | null;
+    evidence: {
+      case_id: string | null;
+      repeat: number | null;
+      attempt: number | null;
+      check_id: string | null;
+      trace_revision: number | null;
+      event_id: string | null;
+      chunk_id: string | null;
+    }[];
+  }[];
+  comparison: {
+    baseline_run_id: string;
+    baseline_pass_rate: number;
+    pass_rate_delta: number;
+    grading_coverage_delta: number | null;
+    cost_delta_usd: string | null;
+    latency_delta_ms: number | null;
+    input_tokens_delta: number | null;
+    output_tokens_delta: number | null;
+    changed_cases: { case_id: string; baseline_status: CaseStatus; candidate_status: CaseStatus }[];
+    regressed_case_ids: string[];
+    improved_case_ids: string[];
+    new_critical_failure_ids: string[];
+    resolved_critical_failure_ids: string[];
+  } | null;
+};
+
+export type ReviewDecision = "needs_review" | "confirmed" | "dismissed";
+
+export type CaseReview = {
+  case_id: string;
+  revision: number;
+  decision: ReviewDecision;
+  note: string;
+  case_status: CaseStatus;
+  regression_draft: (DatasetCase & { regression_source: { run_id: string; case_id: string } }) | null;
+  updated_at: string;
+};

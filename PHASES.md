@@ -81,10 +81,10 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 
 **Depends on** · Compatible run comparisons and case-level evidence.
 
-- [ ] Define a failure taxonomy that covers dataset, target, retrieval, tool, grading, and infrastructure failures.
-- [ ] Add the Failure Analysis Agent to group related failures and link findings to case or trace evidence. Label inferred causes as hypotheses and propose a follow-up experiment where the evidence supports one.
-- [ ] Add the Report Generator to explain stored metrics and comparisons. Add sanitized exports and let reviewers turn confirmed failures into draft regression cases.
-- [ ] Add a CI-friendly API or CLI workflow for submitting a run, polling its status, and returning distinct outcomes for a passed gate, a failed gate, and an operational error.
+- [x] Define a failure taxonomy that covers dataset, target, retrieval, tool, grading, and infrastructure failures.
+- [x] Add the Failure Analysis Agent to group related failures and link findings to case or trace evidence. Label inferred causes as hypotheses and propose a follow-up experiment where the evidence supports one.
+- [x] Add the Report Generator to explain stored metrics and comparisons. Add sanitized exports and let reviewers turn confirmed failures into draft regression cases.
+- [x] Add a CI-friendly API or CLI workflow for submitting a run, polling its status, and returning distinct outcomes for a passed gate, a failed gate, and an operational error.
 
 **Exit checks**
 

@@ -110,6 +110,25 @@ class RunCase(Base):
     grades: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
 
 
+class CaseReview(Base):
+    __tablename__ = "case_reviews"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "case_id"], ["run_cases.run_id", "run_cases.case_id"], ondelete="CASCADE"
+        ),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(primary_key=True)
+    case_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    revision: Mapped[int]
+    decision: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str] = mapped_column(Text)
+    case_status: Mapped[CaseStatus] = mapped_column(String(16))
+    evidence_revisions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    regression_draft: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class CaseAttempt(Base):
     __tablename__ = "case_attempts"
     __table_args__ = (
