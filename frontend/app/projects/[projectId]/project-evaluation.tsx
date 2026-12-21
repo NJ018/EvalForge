@@ -8,6 +8,7 @@ import { AccessForm, useAccess } from "../../access";
 import type { Project } from "../../access";
 import { errorMessage, post, request } from "../../api";
 import type { Catalog, Dataset, HttpTargetOptions, Run, Target } from "../../evaluation-types";
+import DraftTools from "./draft-tools";
 
 const sampleRubric = "Award full credit when the response matches the reference answer. Abstain when the reference is missing.";
 const samplePath = "/fixtures/five-cases.jsonl";
@@ -43,6 +44,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   const [useJudge, setUseJudge] = useState(false);
   const [judgeModel, setJudgeModel] = useState("");
   const judgeModels = catalog?.models.filter((model) => model.supports_structured_output) ?? [];
+  const selectedTarget = catalog?.targets.find((item) => item.revision_id === targetRevision);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -137,6 +139,16 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
           rubric,
           pass_threshold: Number(form.get("threshold")),
         } : null,
+        execution: {
+          repeats_per_case: Number(form.get("repeats")),
+          max_attempts: Number(form.get("attempts")),
+        },
+        budget: {
+          max_duration_seconds: form.get("time-budget") ? Number(form.get("time-budget")) : null,
+          max_cost_usd: form.get("cost-budget") || null,
+        },
+        release: { minimum_pass_rate: Number(form.get("release-threshold")) / 100 },
+        baseline_run_id: form.get("baseline") || null,
       });
       router.push(`/runs/${run.id}`);
     });
@@ -259,6 +271,33 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
             <label htmlFor="threshold">Judge pass threshold</label>
             <input id="threshold" name="threshold" type="number" min="0" max="1" step="any" defaultValue="0.7" required />
           </>}
+          <details>
+            <summary>Repeats, budgets, and release threshold</summary>
+            <div className="target-fields">
+              <label htmlFor="repeats">Independent repeats per case</label>
+              <input id="repeats" name="repeats" type="number" min={1} max={5} defaultValue={1} required />
+              <label htmlFor="attempts">Maximum attempts per repeat</label>
+              <input id="attempts" name="attempts" type="number" min={1}
+                max={selectedTarget?.http && !selectedTarget.http.supports_idempotency ? 1 : 3}
+                defaultValue={1} required />
+              <label htmlFor="time-budget">Time budget in seconds (optional)</label>
+              <input id="time-budget" name="time-budget" type="number" min={1} max={86400} />
+              <label htmlFor="cost-budget">Estimated cost limit in USD (optional)</label>
+              <input id="cost-budget" name="cost-budget" type="number" min="0.00000001" max={10000}
+                step="0.00000001" disabled={!!selectedTarget?.http} />
+              <label htmlFor="release-threshold">Minimum planned-case pass rate (%)</label>
+              <input id="release-threshold" name="release-threshold" type="number" min={0} max={100}
+                step="0.1" defaultValue={100} required />
+            </div>
+          </details>
+          <label htmlFor="baseline">Baseline (optional)</label>
+          <select id="baseline" name="baseline" key={datasetVersion}>
+            <option value="">Choose a baseline later</option>
+            {catalog.runs.filter((run) => run.status === "completed" && run.manifest.dataset.version_id === datasetVersion)
+              .map((run) => <option key={run.id} value={run.id}>
+                {run.manifest.target.name} · v{run.manifest.target.version} · {new Date(run.created_at).toLocaleString()}
+              </option>)}
+          </select>
           <button disabled={busy || !catalog.targets.length || !catalog.datasets.length}>Queue evaluation</button>
         </form>
         <section className="panel" aria-labelledby="recent-runs">
@@ -273,6 +312,8 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
           )}
         </section>
       </div>
+      <DraftTools projectPath={projectPath} token={token} models={judgeModels}
+        targetRevision={targetRevision} datasetText={jsonl} onUseDraft={setJsonl} />
     </div>
   );
 }

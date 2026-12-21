@@ -58,8 +58,9 @@ select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .checkbox input { width: auto; }
 .status { display: inline-block; border-radius: 0.35rem; background: #eef1ef; color: #354840; font-size: 0.8rem; font-weight: 700; padding: 0.2rem 0.45rem; text-transform: capitalize; }
 .status-pass, .status-completed { background: #e1f2e7; color: #165c40; }
-.status-fail, .status-failed, .status-error { background: #fff0ed; color: #8b231a; }
-.status-queued, .status-running { background: #fff3d9; color: #674600; }
+.status-fail, .status-failed, .status-error, .status-blocked, .status-budget_exhausted { background: #fff0ed; color: #8b231a; }
+.status-queued, .status-running, .status-cancelling, .status-pending { background: #fff3d9; color: #674600; }
+.draft-panel .target-fields, .panel details .target-fields { padding-top: 0.75rem; }
 .run-progress, .outcomes { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; margin: 0; }
 progress { accent-color: var(--accent); width: 100%; }
 summary { cursor: pointer; font-weight: 650; width: fit-content; }

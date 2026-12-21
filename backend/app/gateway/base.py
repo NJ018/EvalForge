@@ -32,6 +32,8 @@ class ModelRequest(BaseModel):
 class ModelResponse(BaseModel):
     model_id: str | None
     text: str | None
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
 
 
 class GatewayError(Exception):

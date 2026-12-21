@@ -2,7 +2,7 @@ from asyncio import timeout
 from importlib import import_module
 from typing import Any
 
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from backend.app.gateway.base import GatewayError, ModelRequest, ModelResponse
 
@@ -10,6 +10,42 @@ PROVIDER_ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",
 }
+
+
+def reported_tokens(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def portable_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Use the provider's common schema subset and validate constraints locally."""
+    result: dict[str, Any] = {
+        key: schema[key] for key in ("type", "$ref", "enum", "description") if key in schema
+    }
+    if "const" in schema:
+        result["enum"] = [schema["const"]]
+    if "properties" in schema:
+        fields = schema["properties"]
+        result["properties"] = {name: portable_schema(value) for name, value in fields.items()}
+        result["required"] = list(fields)
+        result["additionalProperties"] = False
+    if "$defs" in schema:
+        result["$defs"] = {name: portable_schema(value) for name, value in schema["$defs"].items()}
+    if "anyOf" in schema:
+        result["anyOf"] = [portable_schema(value) for value in schema["anyOf"]]
+    if "items" in schema:
+        result["items"] = portable_schema(schema["items"])
+    return result
+
+
+def structured_format(model: type[BaseModel]) -> dict[str, Any]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": model.__name__,
+            "schema": portable_schema(model.model_json_schema()),
+            "strict": True,
+        },
+    }
 
 
 class LiteLLMGateway:
@@ -27,7 +63,7 @@ class LiteLLMGateway:
 
         parameters: dict[str, Any] = {"no-log": True}
         if request.response_format is not None:
-            parameters["response_format"] = request.response_format
+            parameters["response_format"] = structured_format(request.response_format)
         try:
             async with timeout(request.timeout_seconds):
                 response = await sdk.acompletion(
@@ -46,7 +82,11 @@ class LiteLLMGateway:
                 )
         except TimeoutError, sdk.Timeout:
             raise GatewayError("model_timeout", "The model request timed out.") from None
-        except Exception:
+        except Exception as exc:
+            if getattr(exc, "status_code", None) in {408, 429, 500, 502, 503, 504}:
+                raise GatewayError(
+                    "provider_transient", "The provider is temporarily unavailable."
+                ) from None
             raise GatewayError(
                 "provider_error", "The provider could not complete the request."
             ) from None
@@ -69,4 +109,10 @@ class LiteLLMGateway:
                     raise GatewayError(
                         "invalid_model_response", "The model returned invalid text."
                     ) from None
-        return ModelResponse(model_id=model_id, text=text)
+        usage = getattr(response, "usage", None)
+        return ModelResponse(
+            model_id=model_id,
+            text=text,
+            input_tokens=reported_tokens(getattr(usage, "prompt_tokens", None)),
+            output_tokens=reported_tokens(getattr(usage, "completion_tokens", None)),
+        )

@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -13,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from backend.app.core.config import EndpointId
+from backend.app.core.config import EndpointId, ModelPricing
 from backend.app.core.errors import ApiError
 from backend.app.gateway.base import Message
 from backend.app.gateway.routing import AvailableModel
@@ -25,9 +28,12 @@ MAX_JSONL_BYTES = 256_000
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 ModelId = Annotated[str, StringConstraints(min_length=1, max_length=180)]
-RunStatus = Literal["queued", "running", "completed", "failed"]
-CaseStatus = Literal["pending", "running", "pass", "fail", "error"]
+RunStatus = Literal[
+    "queued", "running", "cancelling", "cancelled", "completed", "failed", "budget_exhausted"
+]
+CaseStatus = Literal["pending", "running", "pass", "fail", "error", "skipped"]
 AttemptStatus = Literal["running", "succeeded", "error"]
+TERMINAL_RUNS = {"completed", "failed", "cancelled", "budget_exhausted"}
 
 
 class StrictModel(BaseModel):
@@ -57,6 +63,7 @@ class HttpTargetOptions(StrictModel):
 
 class HttpTargetConfig(HttpTargetOptions):
     url: HttpUrl
+    supports_idempotency: bool = False
 
 
 class TargetRevisionCreate(StrictModel):
@@ -108,6 +115,14 @@ class DatasetCase(StrictModel):
     title: Name
     input: CaseInput
     expected: Expected
+    severity: Literal["standard", "critical"] = "standard"
+    tags: list[JsonField] = Field(default_factory=list, max_length=8)
+    provenance: CaseProvenance | None = None
+
+
+class CaseProvenance(StrictModel):
+    type: Literal["synthetic", "human_authored"]
+    source_id: JsonField | None = None
 
 
 def validate_db_text(value: str) -> str:
@@ -180,18 +195,32 @@ class JudgeConfig(StrictModel):
         return validate_db_text(value)
 
 
+class ExecutionPolicy(StrictModel):
+    timeout_seconds: int = Field(default=30, ge=1, le=60)
+    max_attempts: int = Field(default=1, ge=1, le=3)
+    repeats_per_case: int = Field(default=1, ge=1, le=5)
+    fallback_enabled: Literal[False] = False
+    cache_enabled: Literal[False] = False
+    max_output_tokens: int = Field(default=1024, ge=1, le=4096)
+
+
+class RunBudget(StrictModel):
+    max_duration_seconds: int | None = Field(default=None, ge=1, le=86400)
+    max_cost_usd: Decimal | None = Field(default=None, gt=0, le=10000, decimal_places=8)
+
+
+class ReleasePolicy(StrictModel):
+    minimum_pass_rate: float = Field(default=1, ge=0, le=1)
+
+
 class RunCreate(StrictModel):
     target_revision_id: UUID
     dataset_version_id: UUID
     judge: JudgeConfig | None = None
-
-
-class ExecutionPolicy(BaseModel):
-    timeout_seconds: int = Field(default=30, ge=1, le=60)
-    max_attempts: Literal[1] = 1
-    fallback_enabled: Literal[False] = False
-    cache_enabled: Literal[False] = False
-    max_output_tokens: int = Field(default=1024, ge=1, le=4096)
+    execution: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
+    budget: RunBudget = Field(default_factory=RunBudget)
+    release: ReleasePolicy = Field(default_factory=ReleasePolicy)
+    baseline_run_id: UUID | None = None
 
 
 class RunManifest(BaseModel):
@@ -202,11 +231,22 @@ class RunManifest(BaseModel):
     judge_grader: Literal["rubric_judge.v1"] | None = None
     judge: JudgeConfig | None = None
     execution: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
+    budget: RunBudget = Field(default_factory=RunBudget)
+    release: ReleasePolicy = Field(default_factory=ReleasePolicy)
+    baseline_run_id: UUID | None = None
+    model_prices: dict[str, ModelPricing] = Field(default_factory=dict)
 
 
 class ErrorInfo(BaseModel):
     code: str
     message: str
+
+
+class CallMetrics(BaseModel):
+    latency_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    estimated_cost_usd: Decimal | None = None
 
 
 class Grade(BaseModel):
@@ -219,20 +259,26 @@ class Grade(BaseModel):
     requested_model_id: str | None = None
     reported_model_id: str | None = None
     error: ErrorInfo | None = None
+    metrics: CallMetrics | None = None
 
 
 class AttemptRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     number: int
+    repeat: int
     status: AttemptStatus
     requested_model_id: str | None
     reported_model_id: str | None
     http_status: int | None
+    trace_id: str | None
     output: str | None
     error: ErrorInfo | None
     started_at: datetime
     finished_at: datetime | None
+    metrics: CallMetrics | None
+    judge_started_at: datetime | None
+    grades: list[Grade] | None
 
 
 class CaseRead(BaseModel):
@@ -240,6 +286,7 @@ class CaseRead(BaseModel):
     status: CaseStatus
     grades: list[Grade]
     attempt: AttemptRead | None
+    attempts: list[AttemptRead]
 
 
 class RunRead(BaseModel):
@@ -258,6 +305,45 @@ class RunRead(BaseModel):
 
 class RunDetail(RunRead):
     cases: list[CaseRead]
+    result: ReleaseResult
+    metrics: RunMetrics
+
+
+class ReleaseResult(BaseModel):
+    verdict: Literal["pending", "pass", "blocked"]
+    reasons: list[str] = Field(default_factory=list)
+    planned_repeats: int
+    fully_graded_repeats: int
+    planned_case_pass_rate: float
+    blocked_critical_case_ids: list[str]
+
+
+class RunMetrics(BaseModel):
+    duration_seconds: float | None = None
+    target_latency_ms_average: float | None = None
+    external_calls: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    estimated_cost_usd: Decimal | None = None
+    known_cost_usd: Decimal | None = None
+    unknown_cost_calls: int
+
+
+class ComparisonCase(BaseModel):
+    case_id: str
+    title: str
+    baseline_status: CaseStatus
+    candidate_status: CaseStatus
+    baseline_outputs: list[str | None]
+    candidate_outputs: list[str | None]
+
+
+class RunComparison(BaseModel):
+    baseline_run_id: UUID
+    candidate_run_id: UUID
+    baseline_pass_rate: float
+    candidate_pass_rate: float
+    changed_cases: list[ComparisonCase]
 
 
 class EvaluationCatalog(BaseModel):

@@ -5,14 +5,47 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AccessForm, useAccess } from "../../access";
 import { errorMessage, post, request } from "../../api";
-import type { CaseResult, Run, RunDetail } from "../../evaluation-types";
+import { isRunPending } from "../../evaluation-types";
+import type { Attempt, CaseResult, Catalog, Run, RunComparison, RunDetail } from "../../evaluation-types";
+
+function dollars(value: string | null | undefined) {
+  return value == null ? "Unavailable" : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
+}
+
+function percent(value: number) {
+  return `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
+}
+
+function AttemptTrace({ attempt }: { attempt: Attempt }) {
+  return (
+    <li>
+      <strong>Repeat {attempt.repeat}, attempt {attempt.number}</strong> · {attempt.status}
+      <p className="form-note">
+        {new Date(attempt.started_at).toLocaleString()} · {attempt.metrics?.latency_ms == null ? "Latency unavailable" : `${attempt.metrics.latency_ms} ms`}
+        {attempt.http_status != null && ` · HTTP ${attempt.http_status}`}
+        {attempt.trace_id && <> · Trace <code>{attempt.trace_id}</code></>}
+      </p>
+      <p className="form-note">
+        Input tokens {attempt.metrics?.input_tokens ?? "unavailable"} · Output tokens {attempt.metrics?.output_tokens ?? "unavailable"} · Estimated cost {dollars(attempt.metrics?.estimated_cost_usd)}
+      </p>
+      {attempt.reported_model_id && <p>Reported model {attempt.reported_model_id}</p>}
+      {attempt.judge_started_at && <p className="form-note">Judge started {new Date(attempt.judge_started_at).toLocaleString()}</p>}
+      {attempt.output != null && <pre>{attempt.output || "(empty output)"}</pre>}
+      {attempt.error && <p>{attempt.error.message}</p>}
+      {attempt.grades?.map((grade) => <p key={grade.grader_version_id}>
+        <strong>{grade.grader_version_id}</strong> · {grade.score == null ? grade.status.replaceAll("_", " ") : percent(grade.score)} · {grade.reason}
+        {grade.metrics && <> · {grade.metrics.latency_ms == null ? "Latency unavailable" : `${grade.metrics.latency_ms} ms`} · Estimated cost {dollars(grade.metrics.estimated_cost_usd)}</>}
+      </p>)}
+    </li>
+  );
+}
 
 function CaseCard({ result }: { result: CaseResult }) {
   const { case: example, attempt, grades, status } = result;
   return (
-    <article className="panel case-card" aria-label={example.title}>
+    <article className="panel case-card" id={`case-${example.id}`} aria-label={example.title}>
       <div className="panel-header">
-        <div><h3>{example.title}</h3><code className="case-id">{example.id}</code></div>
+        <div><h3>{example.title}</h3><code className="case-id">{example.id}</code>{example.severity === "critical" && " · Critical"}</div>
         <span className={`status status-${status}`}>{status}</span>
       </div>
       <div className="evaluation-grid case-evidence">
@@ -26,7 +59,7 @@ function CaseCard({ result }: { result: CaseResult }) {
           )}
         </div>
         <div>
-          <h4>Actual output</h4>
+          <h4>{result.attempts.some((item) => item.repeat > 1) ? "Actual output for repeat 1" : "Actual output"}</h4>
           {attempt?.output == null ? <p>Output unavailable.</p> : (
             <pre>{attempt.output || "(empty output)"}</pre>
           )}
@@ -60,6 +93,12 @@ function CaseCard({ result }: { result: CaseResult }) {
           </li>
         ))}
       </ul>}
+      {result.attempts.length > 0 && <details>
+        <summary>Attempt trace ({result.attempts.length})</summary>
+        <ul className="grade-list">
+          {result.attempts.map((item) => <AttemptTrace key={`${item.repeat}-${item.number}`} attempt={item} />)}
+        </ul>
+      </details>}
       <details>
         <summary>Input messages</summary>
         {example.input.messages.map((message, index) => (
@@ -68,6 +107,78 @@ function CaseCard({ result }: { result: CaseResult }) {
       </details>
     </article>
   );
+}
+
+function ComparisonPanel({ run, token }: { run: RunDetail; token: string }) {
+  const [baselines, setBaselines] = useState<Run[]>([]);
+  const [baseline, setBaseline] = useState(run.manifest.baseline_run_id ?? "");
+  const [comparison, setComparison] = useState<RunComparison | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<Catalog>(`/projects/${run.project_id}/evaluation`, token, { signal: controller.signal })
+      .then((catalog) => setBaselines(catalog.runs.filter((item) =>
+        item.id !== run.id && item.status === "completed" && item.manifest.dataset.version_id === run.manifest.dataset.version_id,
+      )))
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setError(errorMessage(err, "Unable to load baseline runs."));
+      });
+    return () => controller.abort();
+  }, [run.id, run.project_id, run.manifest.dataset.version_id, token]);
+
+  async function compare() {
+    setBusy(true);
+    setComparison(null);
+    setError("");
+    try {
+      setComparison(await request<RunComparison>(
+        `/runs/${run.id}/comparison?baseline_run_id=${encodeURIComponent(baseline)}`, token,
+      ));
+    } catch (err) {
+      setError(errorMessage(err, "Unable to compare runs."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel target-fields" aria-labelledby="comparison-heading">
+    <h2 id="comparison-heading">Baseline comparison</h2>
+    <label htmlFor="comparison-baseline">Completed run on this dataset version</label>
+    <select id="comparison-baseline" value={baseline} disabled={busy} onChange={(event) => {
+      setBaseline(event.target.value);
+      setComparison(null);
+      setError("");
+    }}>
+      <option value="">Choose a baseline</option>
+      {run.manifest.baseline_run_id && !baselines.some((item) => item.id === run.manifest.baseline_run_id) && (
+        <option value={run.manifest.baseline_run_id}>Frozen baseline {run.manifest.baseline_run_id}</option>
+      )}
+      {baselines.map((item) => <option key={item.id} value={item.id}>
+        {item.manifest.target.name} · v{item.manifest.target.version} · {new Date(item.created_at).toLocaleString()}
+      </option>)}
+    </select>
+    <button type="button" className="secondary" disabled={busy || !baseline} onClick={() => void compare()}>
+      Compare runs
+    </button>
+    {error && <p className="alert" role="alert">{error}</p>}
+    {comparison && <>
+      <Link href={`/runs/${comparison.baseline_run_id}`}>View baseline run</Link>
+      <p>Planned-case pass rate went from {percent(comparison.baseline_pass_rate)} to {percent(comparison.candidate_pass_rate)}.</p>
+      {comparison.changed_cases.length === 0 ? <p>No case results changed.</p> : (
+        <ul className="grade-list" aria-label="Changed cases">
+          {comparison.changed_cases.map((change) => <li key={change.case_id}>
+            <a href={`#case-${change.case_id}`}>{change.title}</a> · {change.baseline_status} → {change.candidate_status}
+            <div className="evaluation-grid case-evidence">
+              <div><h4>Baseline outputs</h4>{change.baseline_outputs.map((output, index) => <pre key={index}>{output ?? "Unavailable"}</pre>)}</div>
+              <div><h4>Candidate outputs</h4>{change.candidate_outputs.map((output, index) => <pre key={index}>{output ?? "Unavailable"}</pre>)}</div>
+            </div>
+          </li>)}
+        </ul>
+      )}
+    </>}
+  </section>;
 }
 
 export default function RunView({ runId }: { runId: string }) {
@@ -85,7 +196,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
   const router = useRouter();
   const [run, setRun] = useState<RunDetail | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [rerunError, setRerunError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
 
@@ -100,7 +211,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
         if (controller.signal.aborted) return;
         setRun(result);
         setLoadError("");
-        retry = result.status === "queued" || result.status === "running";
+        retry = isRunPending(result.status);
       } catch (err) {
         if (controller.signal.aborted) return;
         setLoadError(errorMessage(err, "Unable to load the run."));
@@ -115,14 +226,13 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
     };
   }, [runId, token, refresh]);
 
-  async function rerun() {
+  async function perform(action: () => Promise<void>, fallback: string) {
     setBusy(true);
-    setRerunError("");
+    setActionError("");
     try {
-      const result = await post<Run>(`/runs/${runId}/rerun`, token);
-      router.push(`/runs/${result.id}`);
+      await action();
     } catch (err) {
-      setRerunError(errorMessage(err, "Unable to rerun the evaluation."));
+      setActionError(errorMessage(err, fallback));
     } finally {
       setBusy(false);
     }
@@ -139,14 +249,14 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
     </>
   );
 
-  const totals = { pass: 0, fail: 0, error: 0 };
+  const totals = { pass: 0, fail: 0, error: 0, skipped: 0 };
   for (const result of run.cases) {
-    if (result.status === "pass" || result.status === "fail" || result.status === "error") {
+    if (result.status !== "pending" && result.status !== "running") {
       totals[result.status] += 1;
     }
   }
   const processed = totals.pass + totals.fail + totals.error;
-  const terminal = run.status === "completed" || run.status === "failed";
+  const terminal = !isRunPending(run.status);
   const { target, dataset, deterministic_grader, judge, judge_grader, execution } = run.manifest;
 
   return (
@@ -157,19 +267,58 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
         <section className="panel run-summary" aria-labelledby="run-progress">
           <div className="panel-header">
             <h2 id="run-progress">Run progress</h2>
-            <button type="button" className="secondary" onClick={rerun} disabled={busy || !terminal}>
-              {busy ? "Queueing…" : "Rerun frozen plan"}
-            </button>
+            <div className="actions">
+              {!terminal && <button type="button" className="secondary" disabled={busy || run.status === "cancelling"}
+                onClick={() => void perform(async () => {
+                  await post(`/runs/${runId}/cancel`, token);
+                  setRefresh((value) => value + 1);
+                }, "Unable to cancel the evaluation.")}>Cancel run</button>}
+              {terminal && <button type="button" className="secondary" disabled={busy}
+                onClick={() => void perform(async () => {
+                  const result = await post<Run>(`/runs/${runId}/rerun`, token);
+                  router.push(`/runs/${result.id}`);
+                }, "Unable to rerun the evaluation.")}>Rerun frozen plan</button>}
+              <button type="button" className="secondary" disabled={busy}
+                onClick={() => void perform(async () => {
+                  const exported = await request<RunDetail>(`/runs/${runId}/export`, token);
+                  const url = URL.createObjectURL(new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" }));
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `evalforge-${runId}.json`;
+                  link.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }, "Unable to export the evaluation.")}>Export JSON</button>
+            </div>
           </div>
           <div className="run-progress" role="status">
-            <span className={`status status-${run.status}`}>{run.status}</span>
+            <span className={`status status-${run.status}`}>{run.status.replaceAll("_", " ")}</span>
             <span>{processed} of {dataset.case_count} cases processed</span>
           </div>
           <progress aria-label="Cases processed" value={processed} max={dataset.case_count} />
-          <p className="outcomes">{totals.pass} passed<span>·</span>{totals.fail} failed<span>·</span>{totals.error} errors</p>
+          <p className="outcomes">{totals.pass} passed<span>·</span>{totals.fail} failed<span>·</span>{totals.error} errors
+            {totals.skipped > 0 && <><span>·</span>{totals.skipped} skipped</>}
+          </p>
+          <p>Release verdict <span className={`status status-${run.result.verdict}`}>{run.result.verdict}</span></p>
+          <p className="form-note">{run.result.fully_graded_repeats} of {run.result.planned_repeats} repeats fully graded · {percent(run.result.planned_case_pass_rate)} of planned cases passed</p>
+          {run.result.reasons.length > 0 && <ul>{run.result.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+          {run.result.blocked_critical_case_ids.length > 0 && terminal && <p>
+            Critical cases needing review {run.result.blocked_critical_case_ids.map((id, index) => (
+              <span key={id}>{index > 0 && ", "}<a href={`#case-${id}`}>{id}</a></span>
+            ))}
+          </p>}
           {run.error && <p className="alert" role="alert">{run.error.message}</p>}
           {loadError && <p className="alert" role="alert">{loadError}</p>}
-          {rerunError && <p className="alert" role="alert">{rerunError}</p>}
+          {actionError && <p className="alert" role="alert">{actionError}</p>}
+          <details>
+            <summary>Latency, usage, and cost</summary>
+            <dl className="manifest">
+              <dt>Run duration</dt><dd>{run.metrics.duration_seconds == null ? "Unavailable" : `${run.metrics.duration_seconds.toFixed(1)} s`}</dd>
+              <dt>Average measured target latency</dt><dd>{run.metrics.target_latency_ms_average == null ? "Unavailable" : `${run.metrics.target_latency_ms_average.toFixed(1)} ms`}</dd>
+              <dt>Reported tokens</dt><dd>{run.metrics.input_tokens ?? "Unavailable"} input · {run.metrics.output_tokens ?? "Unavailable"} output</dd>
+              <dt>Estimated total cost</dt><dd>{dollars(run.metrics.estimated_cost_usd)}</dd>
+              {run.metrics.unknown_cost_calls > 0 && <><dt>Calls with unknown cost</dt><dd>{run.metrics.unknown_cost_calls} of {run.metrics.external_calls} · Known subtotal {dollars(run.metrics.known_cost_usd)}</dd></>}
+            </dl>
+          </details>
           <details>
             <summary>Frozen run manifest</summary>
             <dl className="manifest">
@@ -185,10 +334,13 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
                 <dt>Rubric</dt><dd>{judge.rubric}</dd>
               </>}
               <dt>Execution policy</dt>
-              <dd>{target.http ? `${target.http.timeout_seconds}s HTTP timeout` : `${execution.timeout_seconds}s model timeout`} · {execution.max_attempts} attempt · fallback disabled</dd>
+              <dd>{target.http ? `${target.http.timeout_seconds}s HTTP timeout` : `${execution.timeout_seconds}s model timeout`} · Up to {execution.max_attempts} attempts · {execution.repeats_per_case} repeats per case</dd>
+              <dt>Budget</dt><dd>{run.manifest.budget.max_duration_seconds ? `${run.manifest.budget.max_duration_seconds}s` : "No time limit"} · {run.manifest.budget.max_cost_usd ? dollars(run.manifest.budget.max_cost_usd) : "No cost limit"}</dd>
+              <dt>Minimum pass rate</dt><dd>{percent(run.manifest.release.minimum_pass_rate)}</dd>
             </dl>
           </details>
         </section>
+        {run.status === "completed" && <ComparisonPanel key={run.id} run={run} token={token} />}
         <h2>Case results</h2>
         {run.cases.map((result) => <CaseCard key={result.case.id} result={result} />)}
       </div>

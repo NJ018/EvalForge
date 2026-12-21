@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from backend.app.gateway.base import GatewayError, Message, ModelRequest
 from backend.app.gateway.litellm import PROVIDER_ENDPOINTS, LiteLLMGateway
@@ -19,6 +19,7 @@ def test_gateway_routes_to_one_model_and_preserves_reported_identity(
         return SimpleNamespace(
             model="reported-snapshot",
             choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))],
+            usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3),
         )
 
     monkeypatch.setattr(
@@ -32,6 +33,7 @@ def test_gateway_routes_to_one_model_and_preserves_reported_identity(
 
     assert result.model_id == "reported-snapshot"
     assert result.text == "answer"
+    assert (result.input_tokens, result.output_tokens) == (12, 3)
     assert len(calls) == 1
     assert calls[0]["model"] == request.model_id
     assert calls[0]["api_base"] == PROVIDER_ENDPOINTS["openai"]
@@ -39,6 +41,34 @@ def test_gateway_routes_to_one_model_and_preserves_reported_identity(
     assert calls[0]["num_retries"] == calls[0]["max_retries"] == 0
     assert calls[0]["caching"] is False
     assert calls[0]["no-log"] is True
+
+
+def test_draft_schema_requires_properties_and_keeps_nullable_fields(monkeypatch) -> None:
+    class Result(BaseModel):
+        summary: str = "sample"
+        note: str | None = None
+
+    async def completion(**kwargs: Any) -> SimpleNamespace:
+        schema = kwargs["response_format"]["json_schema"]["schema"]
+        assert schema["required"] == ["summary", "note"]
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["summary"] == {"type": "string"}
+        assert schema["properties"]["note"]["anyOf"][-1] == {"type": "null"}
+        return SimpleNamespace(
+            model="fixture",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
+        )
+
+    monkeypatch.setattr(
+        "backend.app.gateway.litellm.import_module",
+        lambda _: SimpleNamespace(acompletion=completion, Timeout=TimeoutError),
+    )
+    request = ModelRequest(
+        model_id="openai/example",
+        messages=[Message(role="user", content="Draft")],
+        response_format=Result,
+    )
+    asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
 
 
 def test_gateway_sanitizes_provider_errors(monkeypatch: pytest.MonkeyPatch) -> None:

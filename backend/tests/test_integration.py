@@ -334,6 +334,23 @@ def test_http_evaluation_uses_the_approved_frozen_revision() -> None:
                     assert redirect["attempt"]["http_status"] == 307
                     assert redirect["attempt"]["error"]["code"] == "http_target_status"
 
+                compared = client.get(
+                    f"/api/v1/runs/{second['id']}/comparison",
+                    params={"baseline_run_id": first["id"]},
+                    headers=headers,
+                )
+                assert compared.status_code == 200, compared.text
+                assert compared.json()["changed_cases"] == [
+                    {
+                        "case_id": "arithmetic",
+                        "title": "Arithmetic",
+                        "baseline_status": "pass",
+                        "candidate_status": "fail",
+                        "baseline_outputs": ["4"],
+                        "candidate_outputs": ["5"],
+                    }
+                ]
+
                 queued = submit_http_run(client, project_path, headers, original, dataset.json())
                 revoked = settings.model_copy(update={"http_target_endpoints": {}})
                 run_http_jobs(revoked, 1)

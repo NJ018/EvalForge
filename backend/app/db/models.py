@@ -98,6 +98,7 @@ class EvaluationRun(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[UUID | None]
 
 
 class RunCase(Base):
@@ -118,11 +119,16 @@ class CaseAttempt(Base):
     run_id: Mapped[UUID] = mapped_column(primary_key=True)
     case_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     number: Mapped[int] = mapped_column(primary_key=True)
+    repeat: Mapped[int] = mapped_column(primary_key=True)
     status: Mapped[AttemptStatus] = mapped_column(String(16))
     requested_model_id: Mapped[str | None] = mapped_column(String(180))
     reported_model_id: Mapped[str | None] = mapped_column(Text)
     http_status: Mapped[int | None]
+    trace_id: Mapped[str | None] = mapped_column(String(120))
     output: Mapped[str | None] = mapped_column(Text)
     error: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    judge_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    grades: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))

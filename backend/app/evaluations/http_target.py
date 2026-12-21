@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from re import fullmatch
 from uuid import UUID
 
 import httpx2
@@ -22,6 +23,7 @@ class HttpTargetError(GatewayError):
 class HttpTargetResponse:
     text: str
     status_code: int
+    trace_id: str | None = None
 
 
 def approved_endpoint(
@@ -55,6 +57,7 @@ async def execute_http_target(
     target: HttpTargetConfig,
     run_id: UUID,
     case: DatasetCase,
+    repeat: int = 1,
 ) -> HttpTargetResponse:
     endpoint = approved_endpoint(settings, organization_id, target)
     if endpoint is None:
@@ -72,7 +75,10 @@ async def execute_http_target(
         "Accept-Encoding": "identity",
         "X-Eval-Run-ID": str(run_id),
         "X-Eval-Case-ID": case.id,
+        "X-Eval-Repeat": str(repeat),
     }
+    if target.supports_idempotency and endpoint.supports_idempotency:
+        headers["Idempotency-Key"] = f"{run_id}.{case.id}.{repeat}"
     if endpoint.bearer_token is not None:
         headers["Authorization"] = f"Bearer {endpoint.bearer_token.get_secret_value()}"
 
@@ -107,7 +113,12 @@ async def execute_http_target(
                     )
                 body.extend(chunk)
             return HttpTargetResponse(
-                response_text(bytes(body), target.response_path, status_code), status_code
+                response_text(bytes(body), target.response_path, status_code),
+                status_code,
+                trace_id
+                if (trace_id := response.headers.get("x-trace-id"))
+                and fullmatch(r"[A-Za-z0-9_.:-]{1,120}", trace_id)
+                else None,
             )
     except TimeoutError, httpx2.TimeoutException:
         raise GatewayError("http_target_timeout", "The HTTP target request timed out.") from None

@@ -1,11 +1,11 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
-from sqlalchemy import and_, func, select
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import func, select
 
 from backend.app.api.projects import Actor, Session, get_project
-from backend.app.core.config import Settings
+from backend.app.core.config import ModelPricing, Settings
 from backend.app.core.errors import ApiError
 from backend.app.db.models import (
     CaseAttempt,
@@ -17,17 +17,38 @@ from backend.app.db.models import (
     Target,
     TargetRevision,
 )
+from backend.app.evaluations.authoring import (
+    DatasetDraft,
+    DatasetDraftRequest,
+    DatasetReview,
+    EvaluationPlanDraft,
+    PlanRequest,
+    ValidationRequest,
+    generate_cases,
+    plan_draft,
+    validate_cases,
+)
 from backend.app.evaluations.http_target import approved_endpoint
+from backend.app.evaluations.results import (
+    compatibility_issues,
+    final_attempts,
+    release_result,
+    run_metrics,
+)
+from backend.app.evaluations.runner import finish_run
 from backend.app.evaluations.schemas import (
     RUBRIC_JUDGE,
+    TERMINAL_RUNS,
     AttemptRead,
     CaseRead,
+    ComparisonCase,
     DatasetCase,
     DatasetCreate,
     DatasetImport,
     DatasetSnapshot,
     EvaluationCatalog,
     HttpTargetConfig,
+    RunComparison,
     RunCreate,
     RunDetail,
     RunManifest,
@@ -37,7 +58,8 @@ from backend.app.evaluations.schemas import (
     TargetSnapshot,
     parse_dataset,
 )
-from backend.app.gateway.routing import available_models
+from backend.app.gateway.mock import MOCK_MODEL
+from backend.app.gateway.routing import AvailableModel, available_models
 
 router = APIRouter(prefix="/api/v1", tags=["evaluations"])
 ScopedProject = Annotated[Project, Depends(get_project)]
@@ -45,7 +67,7 @@ ScopedProject = Annotated[Project, Depends(get_project)]
 
 def require_model(
     model_id: str, request: Request, actor: Actor, *, structured_output: bool = False
-) -> None:
+) -> AvailableModel:
     models = available_models(request.app.state.settings, actor.organization_id)
     model = next((option for option in models if option.id == model_id), None)
     if model is None:
@@ -54,6 +76,7 @@ def require_model(
         raise ApiError(
             422, "unsupported_judge_model", "Select a judge that supports structured output."
         )
+    return model
 
 
 def freeze_http_target(
@@ -71,13 +94,26 @@ def freeze_http_target(
         raise ApiError(
             422, "unknown_http_endpoint", "Select an approved HTTP endpoint for this organization."
         )
-    return HttpTargetConfig(**payload.http.model_dump(), url=endpoint.url)
+    return HttpTargetConfig(
+        **payload.http.model_dump(),
+        url=endpoint.url,
+        supports_idempotency=endpoint.supports_idempotency,
+    )
 
 
-def require_approved_endpoint(target: HttpTargetConfig, request: Request, actor: Actor) -> None:
-    if approved_endpoint(request.app.state.settings, actor.organization_id, target) is None:
+def require_approved_endpoint(
+    target: HttpTargetConfig, request: Request, actor: Actor, *, retries: bool = False
+) -> None:
+    endpoint = approved_endpoint(request.app.state.settings, actor.organization_id, target)
+    if endpoint is None:
         raise ApiError(
             422, "http_endpoint_unavailable", "The frozen HTTP endpoint is no longer approved."
+        )
+    if retries and not (target.supports_idempotency and endpoint.supports_idempotency):
+        raise ApiError(
+            422,
+            "http_retries_unavailable",
+            "HTTP retries require an endpoint that supports idempotency keys.",
         )
 
 
@@ -274,18 +310,42 @@ async def create_run(
     if dataset is None:
         raise ApiError(404, "dataset_version_not_found", "Dataset version not found.")
     target_config = target_snapshot(*target)
+    priced_models: list[AvailableModel] = []
     if target_config.http is not None:
-        require_approved_endpoint(target_config.http, request, actor)
+        require_approved_endpoint(
+            target_config.http, request, actor, retries=payload.execution.max_attempts > 1
+        )
     elif target_config.model_id is not None:
-        require_model(target_config.model_id, request, actor)
+        priced_models.append(require_model(target_config.model_id, request, actor))
     if payload.judge is not None:
-        require_model(payload.judge.model_id, request, actor, structured_output=True)
+        priced_models.append(
+            require_model(payload.judge.model_id, request, actor, structured_output=True)
+        )
+    prices: dict[str, ModelPricing] = {
+        model.id: model.pricing for model in priced_models if model.pricing
+    }
+    if payload.budget.max_cost_usd is not None and (
+        target_config.http is not None
+        or any(model.id not in prices and model.id != MOCK_MODEL for model in priced_models)
+    ):
+        raise ApiError(
+            422,
+            "budget_pricing_unavailable",
+            "Cost limits require pricing for every model. Use a time limit for HTTP targets.",
+        )
     manifest = RunManifest(
         target=target_config,
         dataset=dataset_snapshot(*dataset),
         judge=payload.judge,
         judge_grader=RUBRIC_JUDGE if payload.judge else None,
+        execution=payload.execution,
+        budget=payload.budget,
+        release=payload.release,
+        baseline_run_id=payload.baseline_run_id,
+        model_prices=prices,
     )
+    if payload.baseline_run_id is not None:
+        await compatible_baseline(session, project.id, manifest, payload.baseline_run_id)
     return await save_run(session, project.id, manifest, dataset[1])
 
 
@@ -300,48 +360,199 @@ async def scoped_run(run_id: UUID, session: Session, actor: Actor) -> Evaluation
     return run
 
 
-@router.get("/runs/{run_id}")
-async def read_run(
-    run: Annotated[EvaluationRun, Depends(scoped_run)], session: Session
-) -> RunDetail:
+ScopedRun = Annotated[EvaluationRun, Depends(scoped_run)]
+
+
+async def run_detail(run: EvaluationRun, session: Session) -> RunDetail:
     dataset = await session.get_one(DatasetVersion, run.dataset_version_id)
-    rows = await session.execute(
-        select(RunCase, CaseAttempt)
-        .outerjoin(
-            CaseAttempt,
-            and_(
-                CaseAttempt.run_id == RunCase.run_id,
-                CaseAttempt.case_id == RunCase.case_id,
-                CaseAttempt.number == 1,
-            ),
-        )
-        .where(RunCase.run_id == run.id)
+    rows = await session.scalars(select(RunCase).where(RunCase.run_id == run.id))
+    by_id = {row.case_id: row for row in rows}
+    attempts_by_case: dict[str, list[AttemptRead]] = {}
+    attempts = await session.scalars(
+        select(CaseAttempt)
+        .where(CaseAttempt.run_id == run.id)
+        .order_by(CaseAttempt.repeat, CaseAttempt.number)
     )
-    by_id = {row.case_id: (row, attempt) for row, attempt in rows}
+    for attempt in attempts:
+        attempts_by_case.setdefault(attempt.case_id, []).append(AttemptRead.model_validate(attempt))
     cases = []
     for raw_case in dataset.cases:
         case = DatasetCase.model_validate(raw_case)
-        result, attempt = by_id[case.id]
+        result = by_id[case.id]
+        history = attempts_by_case.get(case.id, [])
         cases.append(
             CaseRead(
                 case=case,
                 status=result.status,
                 grades=result.grades,
-                attempt=AttemptRead.model_validate(attempt) if attempt else None,
+                attempt=next(
+                    (attempt for attempt in reversed(history) if attempt.repeat == 1), None
+                ),
+                attempts=history,
             )
         )
-    return RunDetail(**RunRead.model_validate(run).model_dump(), cases=cases)
+    summary = RunRead.model_validate(run)
+    return RunDetail(
+        **summary.model_dump(),
+        cases=cases,
+        result=release_result(summary, cases),
+        metrics=run_metrics(summary, cases),
+    )
+
+
+@router.get("/runs/{run_id}")
+async def read_run(run: ScopedRun, session: Session) -> RunDetail:
+    return await run_detail(run, session)
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(run: ScopedRun, session: Session) -> RunRead:
+    current = await session.get_one(
+        EvaluationRun, run.id, with_for_update=True, populate_existing=True
+    )
+    if current.status == "queued":
+        await finish_run(session, current, "cancelled")
+    elif current.status == "running":
+        current.status = "cancelling"
+    elif current.status in TERMINAL_RUNS and current.status != "cancelled":
+        raise ApiError(409, "terminal_run", "The run has already finished.")
+    await session.commit()
+    return RunRead.model_validate(current)
+
+
+async def compatible_baseline(
+    session: Session, project_id: UUID, manifest: RunManifest, baseline_id: UUID
+) -> EvaluationRun:
+    baseline = await session.scalar(
+        select(EvaluationRun).where(
+            EvaluationRun.id == baseline_id, EvaluationRun.project_id == project_id
+        )
+    )
+    if baseline is None:
+        raise ApiError(404, "baseline_not_found", "Baseline run not found in this project.")
+    if baseline.status != "completed":
+        raise ApiError(409, "incomplete_baseline", "The baseline must be a completed run.")
+    issues = compatibility_issues(manifest, RunManifest.model_validate(baseline.manifest))
+    if issues:
+        raise ApiError(422, "incompatible_baseline", " ".join(issues))
+    return baseline
+
+
+@router.get("/runs/{run_id}/comparison")
+async def compare_run(
+    run: ScopedRun, session: Session, baseline_run_id: UUID | None = None
+) -> RunComparison:
+    manifest = RunManifest.model_validate(run.manifest)
+    baseline_id = baseline_run_id or manifest.baseline_run_id
+    if baseline_id is None or baseline_id == run.id:
+        raise ApiError(
+            422, "baseline_required", "Choose a different completed run as the baseline."
+        )
+    if run.status != "completed":
+        raise ApiError(409, "incomplete_candidate", "The candidate must be a completed run.")
+    baseline = await compatible_baseline(session, run.project_id, manifest, baseline_id)
+    current = await run_detail(run, session)
+    prior = await run_detail(baseline, session)
+    prior_cases = {case.case.id: case for case in prior.cases}
+    changes = []
+    for case in current.cases:
+        previous = prior_cases[case.case.id]
+        old = final_attempts(previous)
+        new = final_attempts(case)
+        old_outputs = [item.output for item in old]
+        new_outputs = [item.output for item in new]
+        old_grades = [[(grade.status, grade.score) for grade in item.grades or []] for item in old]
+        new_grades = [[(grade.status, grade.score) for grade in item.grades or []] for item in new]
+        if (previous.status, old_outputs, old_grades) != (case.status, new_outputs, new_grades):
+            changes.append(
+                ComparisonCase(
+                    case_id=case.case.id,
+                    title=case.case.title,
+                    baseline_status=previous.status,
+                    candidate_status=case.status,
+                    baseline_outputs=old_outputs,
+                    candidate_outputs=new_outputs,
+                )
+            )
+    return RunComparison(
+        baseline_run_id=baseline_id,
+        candidate_run_id=run.id,
+        baseline_pass_rate=prior.result.planned_case_pass_rate,
+        candidate_pass_rate=current.result.planned_case_pass_rate,
+        changed_cases=changes,
+    )
+
+
+@router.get("/runs/{run_id}/export")
+async def export_run(run: ScopedRun, session: Session) -> Response:
+    detail = await run_detail(run, session)
+    return Response(
+        detail.model_dump_json(),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="evalforge-{run.id}.json"'},
+    )
 
 
 @router.post("/runs/{run_id}/rerun", status_code=202)
 async def rerun(
-    run: Annotated[EvaluationRun, Depends(scoped_run)],
+    run: ScopedRun,
     session: Session,
     request: Request,
     actor: Actor,
 ) -> RunRead:
     manifest = RunManifest.model_validate(run.manifest)
     if manifest.target.http is not None:
-        require_approved_endpoint(manifest.target.http, request, actor)
+        require_approved_endpoint(
+            manifest.target.http, request, actor, retries=manifest.execution.max_attempts > 1
+        )
     dataset = await session.get_one(DatasetVersion, run.dataset_version_id)
     return await save_run(session, run.project_id, manifest, dataset, run.id)
+
+
+@router.post("/projects/{project_id}/drafts/plan")
+async def draft_plan(
+    payload: PlanRequest,
+    project: ScopedProject,
+    session: Session,
+    request: Request,
+    actor: Actor,
+) -> EvaluationPlanDraft:
+    revision = await session.scalar(
+        select(TargetRevision)
+        .join(Target)
+        .where(
+            Target.project_id == project.id,
+            TargetRevision.id == payload.target_revision_id,
+        )
+    )
+    if revision is None:
+        raise ApiError(404, "target_revision_not_found", "Target revision not found.")
+    require_model(payload.model_id, request, actor, structured_output=True)
+    return await plan_draft(
+        request.app.state.settings,
+        actor.organization_id,
+        payload,
+        "http" if revision.http_config else "model",
+    )
+
+
+@router.post("/projects/{project_id}/drafts/cases")
+async def draft_cases(
+    payload: DatasetDraftRequest,
+    project: ScopedProject,
+    request: Request,
+    actor: Actor,
+) -> DatasetDraft:
+    require_model(payload.model_id, request, actor, structured_output=True)
+    return await generate_cases(request.app.state.settings, actor.organization_id, payload)
+
+
+@router.post("/projects/{project_id}/drafts/review")
+async def review_cases(
+    payload: ValidationRequest,
+    project: ScopedProject,
+    request: Request,
+    actor: Actor,
+) -> DatasetReview:
+    require_model(payload.model_id, request, actor, structured_output=True)
+    return await validate_cases(request.app.state.settings, actor.organization_id, payload)

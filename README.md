@@ -4,14 +4,14 @@
 
 > Test reliably. Understand failures. Improve with evidence.
 
-![Status](https://img.shields.io/badge/status-Phase%200%20foundation-blue)
+![Status](https://img.shields.io/badge/status-Phase%201B-blue)
 ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
 ![Frontend](https://img.shields.io/badge/frontend-Next.js-000000)
 ![Model%20Gateway](https://img.shields.io/badge/model%20gateway-LiteLLM-6366f1)
 ![Orchestration](https://img.shields.io/badge/orchestration-LangGraph-2563eb)
 ![Database](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-> **Project status:** Phase 1A supports versioned datasets and direct-model targets, background evaluation, and case results with frozen reruns. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
+> **Project status** · Phase 1B supports versioned model and HTTP evaluations, compatible baseline comparisons, release gates, and reviewable evaluation drafts. See [local setup](#22-local-development-and-configuration) and the [implementation phases](PHASES.md).
 
 ---
 
@@ -1459,6 +1459,22 @@ HTTP_TARGET_ENDPOINTS={"11111111-1111-4111-8111-111111111111":{"staging-chat":{"
 3. Set the dotted path to the string in the JSON response, such as `data.answer`, and a timeout from 1 to 60 seconds. Save the revision and queue a run with a dataset version.
 4. Inspect the extracted text, HTTP status, and grades on the run page. A frozen rerun retains the original endpoint URL, request mapping, response path, and timeout. Removing the endpoint ID or changing its URL revokes approval for earlier revisions. A bearer token can rotate at the same URL.
 
+Set `supports_idempotency` to `true` on an approved endpoint only if the endpoint honors the `Idempotency-Key` header for the lifetime of a run. Save a new target revision after enabling it. Retries of one repeat reuse the same key. Independent repeats use distinct keys. An endpoint can return an `X-Trace-ID` response header for correlation in the attempt trace.
+
+### 22.7 Compare runs and review release readiness
+
+1. Expand **Repeats, budgets, and release threshold** to set independent repeats, a limit of one to three attempts per repeat, and optional time or cost limits. Transient target errors are eligible for bounded retries. A cancelled run preserves available results and stops dispatching new work after the in-flight call.
+2. For estimated cost limits, configure timestamped model pricing for each target and judge model. HTTP evaluations support time limits. The worker checks budgets before dispatching the next call. Each run dispatches one call at a time, and an in-flight call can exceed the estimate. If provider usage is unavailable, a run with a cost limit stops before making another call.
+3. Select a completed baseline from the same project and frozen dataset, either at submission or on the completed run page. The grader settings and execution policies must also match. The comparison shows changed case outcomes and outputs.
+4. Inspect execution status and the release verdict separately. Every planned repeat needs its required grades, every critical case must pass all repeats, and the share of planned cases that pass must meet the configured threshold. Set `"severity": "critical"` on a JSONL case to mark it as critical.
+5. Open **Attempt trace** to inspect target and grader calls, retries, timings, and available provider metadata. **Export JSON** downloads the manifest, evidence, metrics, and release verdict for the current run.
+
+### 22.8 Draft evaluation plans and cases
+
+Open **Draft an evaluation plan or dataset** in a project. Select a target revision in **New evaluation**, choose a drafting model, and enter the objective and requirements. Review and edit the plan before generating candidate cases. Add authorized source material and validate the draft against it. The validator returns case-level recommendations and preserves deterministic findings such as duplicate inputs and missing reference answers.
+
+Copy reviewed candidates to the dataset editor and import them explicitly to create a version. Generated cases carry synthetic provenance. Drafting and validation do not save dataset versions or queue evaluations. The mock model provides deterministic drafts for local verification. A configured model supporting structured output can produce drafts from supplied requirements and evidence.
+
 ## 23. Security and privacy
 
 Security is a primary design constraint because EvalForge can process confidential prompts, customer data, traces, provider credentials, and adversarial inputs.
@@ -1646,13 +1662,13 @@ The development order prioritizes working evaluation infrastructure before advan
 
 AI roles: Evaluation Planner, Dataset Generator, Dataset Validator, LLM Judge.
 
-- [ ] Implement projects, model registry, targets and target revisions.
-- [ ] Implement LiteLLM SDK adapter behind the internal gateway.
-- [ ] Implement dataset import, versioning, validation, and reviewable candidate generation.
-- [ ] Build deterministic graders and structured rubric judging.
-- [ ] Implement worker execution, attempts, progress, cancellation, budgets, and scoring.
-- [ ] Build run detail, case explorer, basic trace display, and baseline comparison.
-- [ ] Add export, cost estimates, and critical release gates.
+- [x] Implement projects, model registry, targets and target revisions.
+- [x] Implement LiteLLM SDK adapter behind the internal gateway.
+- [x] Implement dataset import, versioning, validation, and reviewable candidate generation.
+- [x] Build deterministic graders and structured rubric judging.
+- [x] Implement worker execution, attempts, progress, cancellation, budgets, and scoring.
+- [x] Build run detail, case explorer, basic trace display, and baseline comparison.
+- [x] Add export, cost estimates, and critical release gates.
 - [ ] Run an initial real-world evaluation using authorized synthetic or test data.
 
 **Exit criterion:** The platform can execute a complete versioned evaluation against an authorized model or HTTP target, show reliable case-level evidence, and compare two compatible runs. Tests verify critical gates and strict target execution behavior.

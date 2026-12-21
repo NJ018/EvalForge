@@ -67,6 +67,7 @@ class HttpEndpoint(BaseModel):
 
     url: HttpUrl
     bearer_token: SecretStr | None = None
+    supports_idempotency: bool = False
 
     @field_validator("bearer_token")
     @classmethod

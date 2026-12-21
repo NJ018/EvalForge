@@ -21,10 +21,17 @@ class MockModelGateway:
         if request.model_id != MOCK_MODEL or request.secret_ref is not None:
             raise ValueError("The mock gateway requires its mock model and no secret reference")
         if request.response_format is not None:
-            return ModelResponse(model_id=MOCK_MODEL, text=mock_judgment(request.messages[-1]))
+            return ModelResponse(
+                model_id=MOCK_MODEL,
+                text=mock_judgment(request.messages[-1]),
+                input_tokens=0,
+                output_tokens=0,
+            )
         for prompt, response in FIXTURES.values():
             if request.messages == [Message(role="user", content=prompt)]:
-                return ModelResponse(model_id=MOCK_MODEL, text=response)
+                return ModelResponse(
+                    model_id=MOCK_MODEL, text=response, input_tokens=0, output_tokens=0
+                )
         raise GatewayError("mock_fixture_missing", "No response fixture matches the case messages.")
 
 

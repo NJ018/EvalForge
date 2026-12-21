@@ -1,10 +1,12 @@
 import json
+from time import perf_counter
 from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from backend.app.core.config import Settings
+from backend.app.core.config import ModelPricing, Settings
+from backend.app.evaluations.metrics import call_metrics
 from backend.app.evaluations.schemas import (
     EXACT_MATCH,
     RUBRIC_JUDGE,
@@ -72,6 +74,7 @@ async def grade_with_judge(
     execution: ExecutionPolicy,
     case: DatasetCase,
     output: str | None,
+    prices: dict[str, ModelPricing],
 ) -> Grade:
     if output is None or not output.strip():
         return Grade(
@@ -89,12 +92,16 @@ async def grade_with_judge(
         ensure_ascii=False,
     )
     reported_model_id = None
+    metrics = None
+    started = perf_counter()
+    called = False
     try:
         if len(evidence) > 64_000:
             raise GatewayError(
                 "judge_input_too_large", "The judge evidence exceeds the input limit."
             )
         gateway = model_gateway(settings, organization_id, config.model_id, structured_output=True)
+        called = True
         response = await gateway.generate(
             ModelRequest(
                 model_id=config.model_id,
@@ -110,6 +117,7 @@ async def grade_with_judge(
             )
         )
         reported_model_id = response.model_id
+        metrics = call_metrics(started, response, config.model_id, prices)
         judgment = Judgment.model_validate_json(response.text or "")
         if judgment.evidence is not None and judgment.evidence not in output:
             raise GatewayError(
@@ -131,6 +139,7 @@ async def grade_with_judge(
             evidence=judgment.evidence,
             requested_model_id=config.model_id,
             reported_model_id=reported_model_id,
+            metrics=metrics,
         )
     return Grade(
         grader_version_id=RUBRIC_JUDGE,
@@ -139,4 +148,6 @@ async def grade_with_judge(
         requested_model_id=config.model_id,
         reported_model_id=reported_model_id,
         error=error,
+        metrics=metrics
+        or (call_metrics(started, None, config.model_id, prices) if called else None),
     )
