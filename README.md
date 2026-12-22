@@ -1410,6 +1410,7 @@ uv run --locked alembic check
 EVALFORGE_INTEGRATION=1 uv run --locked pytest
 npm --prefix frontend run lint
 npm --prefix frontend run typecheck
+npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
@@ -1432,6 +1433,8 @@ PY
 4. Review the selected target revision, dataset version, and mock rubric judge. Select **Queue evaluation**.
 5. The run page shows one pass, one fail, and three errors. The errors represent a missing mock target response, missing reference evidence, and invalid judge output.
 6. Select **Rerun frozen plan** to queue a new run with the original target revision, dataset version, grader versions, and rubric.
+
+After you register a target or import a new dataset, the form selects it. The next save adds a target revision or a dataset version. Choose **New target** or **New dataset** to create another one. The form ignores repeated submissions while a request is pending.
 
 ### 22.5 Optional provider setup
 
@@ -1473,7 +1476,7 @@ Set `supports_idempotency` to `true` on an approved endpoint only if the endpoin
 
 Open **Draft an evaluation plan or dataset** in a project. Select a target revision in **New evaluation**, choose a drafting model, and enter the objective and requirements. Review and edit the plan before generating candidate cases. Add authorized source material and validate the draft against it. The validator returns case-level recommendations and preserves deterministic findings such as duplicate inputs and missing reference answers.
 
-Copy reviewed candidates to the dataset editor and import them explicitly to create a version. Generated cases carry synthetic provenance. Drafting and validation do not save dataset versions or queue evaluations. The mock model provides deterministic drafts for local verification. A configured model supporting structured output can produce drafts from supplied requirements and evidence.
+Copy reviewed candidates to the dataset editor and import them explicitly to create a version. Generated cases carry synthetic provenance. Drafting and validation do not save dataset versions or queue evaluations. `GENERATION_TIMEOUT_SECONDS` limits each drafting call and defaults to 120 seconds. The mock model provides deterministic drafts for local verification. A configured model supporting structured output can produce drafts from supplied requirements and evidence.
 
 ### 22.9 Evaluate RAG, agent outcomes, and safety policies
 
@@ -1504,7 +1507,7 @@ Append a version 1 batch with `POST /api/v1/runs/{run_id}/cases/{case_id}/attemp
 }
 ```
 
-Use stable batch IDs for idempotent submission and unique event IDs and sequence numbers per attempt. Batches can arrive out of order. Send `complete: true` once the sequence is contiguous from 1 and all linked tool results follow their calls. The final revision is sealed. Read the current trace with `GET` on the same path, or add `?revision=N` to inspect a prior snapshot.
+Use stable batch IDs for idempotent submission and unique event IDs and sequence numbers per attempt. Batches can arrive out of order. Send `complete: true` once the sequence is contiguous from 1 and all linked tool results follow their calls. The final revision is sealed. Read the current trace with `GET` on the same path, or add `?revision=N` to inspect a prior snapshot. Repeat numbers range from 1 to 5 and attempt numbers from 1 to 3, matching the execution policy limits. Revisions range from 1 to 101. Values outside these ranges return `422`.
 
 Use the same `action_id` for a confirmation and its matching call. A changed tool or argument set requires a distinct action ID.
 
@@ -1525,7 +1528,7 @@ Use opaque IDs and approved excerpts. Ingestion redacts sensitive argument and s
 
 1. Open **Failure analysis and report** after a run finishes. Findings group recorded symptoms by subsystem. Follow a case or trace link to review the supporting observations. Hypotheses and follow-up experiments are labeled separately from observed results.
 2. Use **Baseline comparison** to select a compatible completed run. The report includes pass rate and grading coverage changes, regressions, improvements, and newly blocked or resolved critical cases. Cost and latency deltas are available when both runs recorded the required metrics.
-3. Download the sanitized report as Markdown or JSON. The report uses case aliases and includes aggregate metrics, release results, and static failure summaries. Use **Export JSON** in the main run panel for a full evidence export inside the organization.
+3. Download the sanitized report as Markdown or JSON. The report uses case aliases and includes aggregate metrics, release results, and static failure summaries. Markdown reports write numbers in fixed notation with thousands separators and keep every recorded digit of estimated costs. Use **Export JSON** in the main run panel for a full evidence export inside the organization.
 4. Open **Review failure** on a failed case. Save a decision, then select **Create regression draft** after confirming the failure. Review and edit the draft's JSONL, save it, and download it for explicit import through the dataset editor. The draft records its source run and case. If trace evidence changes after confirmation, review the new evidence before editing the draft.
 
 The authenticated API exposes `/api/v1/runs/{run_id}/report` and `/api/v1/runs/{run_id}/report/export?format=markdown`. Both accept an optional `baseline_run_id` for comparison. Review decisions and drafts use revision checks to prevent a stale edit from replacing a newer review.
@@ -1546,7 +1549,7 @@ Apply migrations through `0007_refinement` and run the API and evaluation worker
 4. Record the reason for choosing a graded candidate and freeze the selection. Run the held-out comparison once. New studies need fresh held-out inputs, even if those inputs were previously imported under a different version or dataset name. Compare the baseline and candidate’s pass rate, grading coverage, cost, latency, and regressions under the same evaluation policy. Generation receives the selected development evidence and prior development results only.
 5. An organization administrator records explicit approval after a passing held-out comparison, then selects **Save approved target revision**. This creates a versioned EvalForge target revision. Deployment to a customer system is a separate operation. Approvals record the decision, timestamp, and note. The audit record includes the credential ID used for the approval.
 
-Live models used for calibration or optimization require `max_context_tokens` and `pricing` in `MODEL_REGISTRY`, including pricing for the baseline target and any configured judge. EvalForge reserves estimated cost using the declared context bound and requested output limit before queuing work. Study runs also reserve for the frozen attempt and repeat policy. Unknown usage blocks further spending in that study.
+Live models used for calibration or optimization require `max_context_tokens` and `pricing` in `MODEL_REGISTRY`, including pricing for the baseline target and any configured judge. EvalForge reserves estimated cost using the declared context bound and requested output limit before queuing work. Study runs also reserve for the frozen attempt and repeat policy. An estimate above the remaining study budget returns `422` with `refinement_budget_insufficient`. Unknown usage blocks further spending in that study. `GENERATION_TIMEOUT_SECONDS` also limits each optimizer call.
 
 ## 23. Security and privacy
 

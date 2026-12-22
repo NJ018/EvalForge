@@ -12,6 +12,9 @@ from pydantic import (
 
 TRACE_VERSION: Literal[1] = 1
 MAX_TRACE_EVENTS = 100
+# An unsealed batch must add at least one new event, and sealing ends the trace,
+# so a trace holds at most one revision per event plus the sealing batch.
+MAX_TRACE_REVISIONS = MAX_TRACE_EVENTS + 1
 MAX_TRACE_BYTES = 64_000
 REDACTED = "[redacted]"
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")]

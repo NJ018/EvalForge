@@ -26,6 +26,8 @@ EXACT_MATCH: Literal["exact_match.v1"] = "exact_match.v1"
 RUBRIC_JUDGE: Literal["rubric_judge.v1"] = "rubric_judge.v1"
 MAX_CASES = 100
 MAX_JSONL_BYTES = 256_000
+MAX_ATTEMPTS_PER_REPEAT = 3
+MAX_REPEATS_PER_CASE = 5
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 ModelId = Annotated[str, StringConstraints(min_length=1, max_length=180)]
@@ -239,8 +241,8 @@ class JudgeConfig(StrictModel):
 
 class ExecutionPolicy(StrictModel):
     timeout_seconds: int = Field(default=30, ge=1, le=60)
-    max_attempts: int = Field(default=1, ge=1, le=3)
-    repeats_per_case: int = Field(default=1, ge=1, le=5)
+    max_attempts: int = Field(default=1, ge=1, le=MAX_ATTEMPTS_PER_REPEAT)
+    repeats_per_case: int = Field(default=1, ge=1, le=MAX_REPEATS_PER_CASE)
     fallback_enabled: Literal[False] = False
     cache_enabled: Literal[False] = False
     max_output_tokens: int = Field(default=1024, ge=1, le=4096)

@@ -120,10 +120,25 @@ def sanitized_report(report: RunReport, run: RunDetail) -> RunReport:
     return safe
 
 
+def plain_number(value: int | float | Decimal) -> str:
+    """Write a metric in fixed notation without letting a small nonzero value become zero."""
+    if isinstance(value, int):
+        text = f"{value:,}"
+    elif isinstance(value, Decimal):
+        # Costs keep every recorded digit, so a fraction of a cent stays visible.
+        text = f"{value.normalize():,f}"
+    else:
+        # Durations, latencies, and percentage points are meaningful to a thousandth.
+        text = f"{value:,.3f}".rstrip("0").rstrip(".")
+        if value and text in {"0", "-0"}:
+            text = f"{Decimal(repr(value)):,f}"
+    return "0" if text == "-0" else text
+
+
 def metric(value: int | float | Decimal | None, suffix: str = "") -> str:
     if value is None:
         return "Unavailable"
-    return f"{value:g}{suffix}"
+    return f"{plain_number(value)}{suffix}"
 
 
 def markdown_report(report: RunReport) -> str:

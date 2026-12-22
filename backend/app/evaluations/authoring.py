@@ -132,6 +132,7 @@ async def model_draft[Draft: StrictModel](
                 model_id=model,
                 response_format=schema,
                 max_output_tokens=4096,
+                timeout_seconds=settings.generation_timeout_seconds,
                 messages=[
                     Message(role="system", content=INSTRUCTIONS + instruction),
                     Message(role="user", content=data),

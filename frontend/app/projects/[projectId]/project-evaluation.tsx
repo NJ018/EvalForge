@@ -8,6 +8,13 @@ import { AccessForm, useAccess } from "../../access";
 import type { Project } from "../../access";
 import { errorMessage, post, request } from "../../api";
 import type { Catalog, Dataset, HttpTargetOptions, Run, Target } from "../../evaluation-types";
+import {
+  createSubmissionGuard,
+  datasetSubmission,
+  selectionAfterDatasetImport,
+  selectionAfterTargetSave,
+  targetSubmission,
+} from "../../submission";
 import DraftTools from "./draft-tools";
 import CalibrationPanel from "./calibration-panel";
 import OptimizationPanel from "./optimization-panel";
@@ -51,6 +58,7 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   const [rubric, setRubric] = useState("");
   const [useJudge, setUseJudge] = useState(false);
   const [judgeModel, setJudgeModel] = useState("");
+  const [submission] = useState(createSubmissionGuard);
   const judgeModels = catalog?.models.filter((model) => model.supports_structured_output) ?? [];
   const selectedTarget = catalog?.targets.find((item) => item.revision_id === targetRevision);
 
@@ -70,16 +78,19 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
   }, [projectPath, token]);
 
   async function perform(action: () => Promise<void>) {
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      await action();
-    } catch (err) {
-      setError(errorMessage(err, "Unable to complete the request."));
-    } finally {
-      setBusy(false);
-    }
+    // Drop a repeated submit that arrives before the busy state disables the form.
+    await submission.run(async () => {
+      setBusy(true);
+      setError("");
+      setNotice("");
+      try {
+        await action();
+      } catch (err) {
+        setError(errorMessage(err, "Unable to complete the request."));
+      } finally {
+        setBusy(false);
+      }
+    });
   }
 
   function saveTarget(event: FormEvent<HTMLFormElement>) {
@@ -97,12 +108,12 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
         system_prompt: String(form.get("system-prompt") ?? "").trim() || null,
         constraints: String(form.get("constraints") ?? "").split("\n").map((line) => line.trim()).filter(Boolean),
       };
-      const revised = await post<Target>(
-        targetId ? `/targets/${targetId}/revisions` : `${projectPath}/targets`,
-        token,
-        targetId ? options : { ...options, name: form.get("name") },
-      );
+      const { path, body } = targetSubmission(projectPath, targetId, options, form.get("name"));
+      const revised = await post<Target>(path, token, body);
       registerRevision(revised);
+      const selection = selectionAfterTargetSave(revised);
+      setTargetId(selection.targetId);
+      setTargetType(selection.targetType);
       setNotice(`Saved ${revised.name} revision ${revised.version}.`);
     });
   }
@@ -111,13 +122,12 @@ function EvaluationWorkspace({ project, token }: { project: Project; token: stri
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     void perform(async () => {
-      const imported = await post<Dataset>(
-        datasetId ? `/datasets/${datasetId}/versions` : `${projectPath}/datasets`,
-        token,
-        datasetId ? { jsonl } : { jsonl, name: form.get("name") },
-      );
+      const { path, body } = datasetSubmission(projectPath, datasetId, jsonl, form.get("name"));
+      const imported = await post<Dataset>(path, token, body);
       setCatalog((current) => current && { ...current, datasets: [imported, ...current.datasets] });
-      if (!imported.splits?.includes("held_out")) setDatasetVersion(imported.version_id);
+      const selection = selectionAfterDatasetImport(imported);
+      setDatasetId(selection.datasetId);
+      if (selection.datasetVersion) setDatasetVersion(selection.datasetVersion);
       setNotice(`Imported ${imported.case_count} cases into ${imported.name} v${imported.version}.`);
     });
   }

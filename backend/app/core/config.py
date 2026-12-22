@@ -22,6 +22,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 EndpointId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,79}$")]
+# Prompt generation runs inside the three-minute refinement worker lease. The cap leaves
+# time for the database work before and after the model call.
+MAX_GENERATION_TIMEOUT_SECONDS = 150
 ProviderModelId = Annotated[
     str,
     StringConstraints(pattern=r"^(openai|anthropic)/[A-Za-z0-9][A-Za-z0-9._-]{0,149}$"),
@@ -111,6 +114,7 @@ class Settings(BaseSettings):
     organization_limits: OrganizationLimits = OrganizationLimits()
     audit_retention_days: int = Field(default=90, ge=7, le=3650)
     queue_alert_seconds: int = Field(default=300, ge=30, le=86400)
+    generation_timeout_seconds: int = Field(default=120, ge=1, le=MAX_GENERATION_TIMEOUT_SECONDS)
     live_model_keys: dict[UUID, dict[ProviderModelId, SecretStr]] = {}
     model_registry: dict[UUID, dict[ProviderModelId, RegisteredModel]] = {}
     model_secrets: dict[UUID, dict[str, SecretStr]] = {}

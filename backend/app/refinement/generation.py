@@ -76,6 +76,7 @@ async def generate_prompts(
                     model_id=config.optimizer_model_id,
                     response_format=CandidateBatch,
                     max_output_tokens=OPTIMIZER_OUTPUT_TOKENS,
+                    timeout_seconds=settings.generation_timeout_seconds,
                     messages=[
                         Message(role="system", content=INSTRUCTIONS),
                         Message(role="user", content=text),

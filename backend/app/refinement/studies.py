@@ -103,10 +103,18 @@ def validate_idle(jobs: list[RefinementJob], runs: list[RunDetail], spend: Spend
         )
 
 
+MONEY_PRECISION = Decimal("0.00000001")
+
+
+def reserved_limit(reservation: Decimal) -> Decimal:
+    """Round an estimate up to the eight decimal places that run budgets store."""
+    return reservation.quantize(MONEY_PRECISION, rounding=ROUND_UP)
+
+
 def run_budget(reservation: Decimal) -> RunBudget:
     if not reservation:
         return RunBudget()
-    return RunBudget(max_cost_usd=reservation.quantize(Decimal("0.00000001"), rounding=ROUND_UP))
+    return RunBudget(max_cost_usd=reserved_limit(reservation))
 
 
 def trial_manifest(
@@ -129,10 +137,11 @@ def trial_manifest(
 
 
 def require_reservation(reservations: list[Decimal], spend: SpendRead) -> None:
-    total = sum(
-        (run_budget(value).max_cost_usd or Decimal(0) for value in reservations), Decimal(0)
-    )
-    require_budget(total, spend.remaining_usd)
+    # Check the raw estimates before any RunBudget exists. An estimate above the budget
+    # model's 10,000 USD cap must fail as an insufficient budget, not as a server error.
+    require_budget(sum(reservations, Decimal(0)), spend.remaining_usd)
+    # Rounding each reservation up can still cross the remaining budget.
+    require_budget(sum(map(reserved_limit, reservations), Decimal(0)), spend.remaining_usd)
 
 
 async def study_candidates(session: AsyncSession, study_id: UUID) -> list[PromptCandidate]:

@@ -1,14 +1,20 @@
 from hmac import compare_digest
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Header, Path, Query, Request
 
 from backend.app.api.evaluations import ScopedRun
 from backend.app.api.projects import Actor, Session
 from backend.app.core.config import Settings
 from backend.app.core.errors import ApiError
 from backend.app.core.operations import audit_event
-from backend.app.evidence.schemas import TraceAppend, TraceRead, TraceReceipt
+from backend.app.evaluations.schemas import MAX_ATTEMPTS_PER_REPEAT, MAX_REPEATS_PER_CASE
+from backend.app.evidence.schemas import (
+    MAX_TRACE_REVISIONS,
+    TraceAppend,
+    TraceRead,
+    TraceReceipt,
+)
 from backend.app.evidence.service import (
     TraceRedactor,
     append_trace,
@@ -18,14 +24,17 @@ from backend.app.evidence.service import (
 
 router = APIRouter(prefix="/api/v1", tags=["trace evidence"])
 TRACE_PATH = "/runs/{run_id}/cases/{case_id}/attempts/{repeat}/{number}/trace"
+# Execution policies cap repeats and attempts, so larger values name no attempt.
+Repeat = Annotated[int, Path(ge=1, le=MAX_REPEATS_PER_CASE)]
+AttemptNumber = Annotated[int, Path(ge=1, le=MAX_ATTEMPTS_PER_REPEAT)]
 
 
 @router.post(TRACE_PATH, status_code=201)
 async def ingest_trace(
     run: ScopedRun,
     case_id: str,
-    repeat: int,
-    number: int,
+    repeat: Repeat,
+    number: AttemptNumber,
     payload: TraceAppend,
     session: Session,
     request: Request,
@@ -60,10 +69,10 @@ async def ingest_trace(
 async def read_trace(
     run: ScopedRun,
     case_id: str,
-    repeat: int,
-    number: int,
+    repeat: Repeat,
+    number: AttemptNumber,
     session: Session,
-    revision: Annotated[int | None, Query(ge=1)] = None,
+    revision: Annotated[int | None, Query(ge=1, le=MAX_TRACE_REVISIONS)] = None,
 ) -> TraceRead:
     batches = await attempt_batches(session, (run.id, case_id, number, repeat), revision)
     if not batches or (revision is not None and batches[-1].revision != revision):

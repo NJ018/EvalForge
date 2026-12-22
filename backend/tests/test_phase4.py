@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from decimal import Decimal
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -305,3 +306,90 @@ def test_optimizer_freezes_development_choice_and_requires_approval(workspace, m
     assert client.delete(path, headers=headers).status_code == 204
     assert client.get(study_path, headers=headers).status_code == 404
     assert client.get(f"/api/v1/runs/{trial_id}", headers=headers).status_code == 404
+
+
+def test_trial_reservations_report_budget_errors_at_their_limits(workspace, monkeypatch) -> None:
+    settings, client, path, headers, _ = workspace
+    target = client.post(
+        f"{path}/targets",
+        headers=headers,
+        json={"name": "Color card", "model_id": MOCK_MODEL, "system_prompt": "Answer briefly."},
+    )
+    assert target.status_code == 201, target.text
+    dev = dataset(client, path, headers, "development_card", "development", DEV_INPUT, "blue")
+    hold = dataset(client, path, headers, "held_card", "held_out", HOLDOUT_INPUT, "green")
+    baseline = client.post(
+        f"{path}/runs",
+        headers=headers,
+        json={"target_revision_id": target.json()["revision_id"], "dataset_version_id": dev},
+    )
+    assert baseline.status_code == 202, baseline.text
+    assert asyncio.run(drain_runs(settings))
+    created = client.post(
+        f"{path}/optimization",
+        headers=headers,
+        json={
+            "development_run_id": baseline.json()["id"],
+            "held_out_version_id": hold,
+            "failure_case_ids": ["development_card"],
+            "optimizer_model_id": MOCK_MODEL,
+            "max_rounds": 1,
+            "max_candidates": 1,
+            "max_cost_usd": "0.0001",
+        },
+    )
+    assert created.status_code == 201, created.text
+    study_path = f"{path}/optimization/{created.json()['id']}"
+    round_started = client.post(f"{study_path}/rounds", headers=headers, json={"count": 1})
+    assert round_started.status_code == 202, round_started.text
+    assert asyncio.run(drain_runs(settings))
+    candidate = client.get(study_path, headers=headers).json()["candidates"][0]
+
+    # Mock calls cost nothing, so the study keeps its whole 0.0001 USD for reservations.
+    from backend.app.api import refinement
+
+    reservation = {"usd": Decimal(0)}
+    monkeypatch.setattr(refinement, "reserve_run", lambda *_: reservation["usd"])
+
+    def submit(url: str, usd: str):
+        reservation["usd"] = Decimal(usd)
+        return client.post(url, headers=headers)
+
+    def run_budget(run_id: str) -> Decimal:
+        run = client.get(f"/api/v1/runs/{run_id}", headers=headers).json()
+        return Decimal(run["manifest"]["budget"]["max_cost_usd"])
+
+    evaluate = f"{study_path}/candidates/{candidate['id']}/evaluate"
+    # 30000 USD exceeds the run budget model's cap and previously returned HTTP 500.
+    for usd in ("30000", "0.00010001", "0.000100001"):
+        rejected = submit(evaluate, usd)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "refinement_budget_insufficient"
+    # Rounded up to eight decimal places, this uses exactly the remaining budget.
+    accepted = submit(evaluate, "0.000099991")
+    assert accepted.status_code == 202, accepted.text
+    trial = accepted.json()["candidates"][0]["development"]["id"]
+    assert run_budget(trial) == Decimal("0.0001")
+    assert asyncio.run(drain_runs(settings))
+    selected = client.post(
+        f"{study_path}/select",
+        headers=headers,
+        json={"candidate_id": candidate["id"], "note": "Fixes the development case."},
+    )
+    assert selected.status_code == 200, selected.text
+
+    held_out = f"{study_path}/held-out"
+    # The held-out comparison reserves the estimate twice, once per run.
+    for usd in ("30000", "0.000050001", "0.00005001"):
+        rejected = submit(held_out, usd)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["error"]["code"] == "refinement_budget_insufficient"
+    accepted = submit(held_out, "0.0000499991")
+    assert accepted.status_code == 202, accepted.text
+    for key in ("held_out_baseline", "held_out_candidate"):
+        assert run_budget(accepted.json()[key]["id"]) == Decimal("0.00005")
+    # Finish both queued runs so later tests drain only their own work.
+    assert asyncio.run(drain_runs(settings))
+    assert asyncio.run(drain_runs(settings))
+    finished = client.get(study_path, headers=headers).json()
+    assert finished["held_out_comparison"]["candidate"]["status"] == "completed"

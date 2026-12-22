@@ -307,3 +307,55 @@ def test_trace_batches_are_scoped_redacted_versioned_and_independently_verified(
     final = client.get(path, headers=headers).json()
     assert final["complete"] and [item["sequence"] for item in final["events"]] == list(range(1, 8))
     assert read_run(project, run_id)["result"]["verdict"] == "pass"
+
+
+def test_trace_attempt_coordinates_follow_run_policy_bounds(project) -> None:
+    settings, client, _, headers, *_ = project
+    case = {
+        "id": "bounds",
+        "title": "Bounds",
+        "input": {"messages": [{"role": "user", "content": "What is 2 + 2?"}]},
+        "expected": {"reference_answer": "4"},
+    }
+    run_id = queue(project, json.dumps(case))
+    assert asyncio.run(drain_runs(settings))
+    base = f"/api/v1/runs/{run_id}/cases/bounds/attempts"
+    seal = {"batch_id": "seal", "complete": True, "events": []}
+
+    def expect(response, status: int, code: str | None = None) -> None:
+        assert response.status_code == status, response.text
+        if code is not None:
+            assert response.json()["error"]["code"] == code
+
+    # Coordinates that execution policies cannot produce are invalid requests.
+    for repeat, number in (
+        (0, 1),
+        (1, 0),
+        (-1, 1),
+        (1, -1),
+        (6, 1),
+        (1, 4),
+        (99_999_999_999, 1),
+        (1, 99_999_999_999),
+    ):
+        path = f"{base}/{repeat}/{number}/trace"
+        expect(client.get(path, headers=headers), 422, "validation_error")
+        expect(client.post(path, headers=headers, json=seal), 422, "validation_error")
+
+    # The largest valid coordinates reach the lookup and report the missing attempt.
+    boundary = f"{base}/5/3/trace"
+    expect(client.get(boundary, headers=headers), 404, "trace_not_found")
+    expect(client.post(boundary, headers=headers, json=seal), 404, "attempt_not_found")
+
+    path = f"{base}/1/1/trace"
+    expect(client.get(path, headers=headers), 404, "trace_not_found")
+    expect(client.post(path, headers=headers, json=seal), 201)
+    expect(client.get(path, headers=headers), 200)
+    expect(client.get(path, params={"revision": 1}, headers=headers), 200)
+    expect(client.get(path, params={"revision": 101}, headers=headers), 404, "trace_not_found")
+    for revision in (0, -1, 102, 99_999_999_999):
+        expect(
+            client.get(path, params={"revision": revision}, headers=headers),
+            422,
+            "validation_error",
+        )

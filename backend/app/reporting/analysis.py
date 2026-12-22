@@ -164,7 +164,9 @@ def evidence_symptom(evaluator: str, code: str, status: str) -> str:
 def case_symptoms(case: CaseRead, run: RunDetail) -> list[tuple[str, FindingEvidence]]:
     observations: list[tuple[str, FindingEvidence]] = []
     required = required_output_graders(case, run.manifest)
-    if EXACT_MATCH in required and not (case.case.expected.reference_answer or "").strip():
+    # Match exact_match: a blank or whitespace-only reference is a missing reference.
+    has_reference = bool((case.case.expected.reference_answer or "").strip())
+    if EXACT_MATCH in required and not has_reference:
         observations.append(
             (
                 "missing_reference",
@@ -183,10 +185,7 @@ def case_symptoms(case: CaseRead, run: RunDetail) -> list[tuple[str, FindingEvid
                 observations.append(("quality_mismatch", grade_ref))
             elif (
                 grade.status != "graded"
-                and (
-                    grade.grader_version_id != EXACT_MATCH
-                    or bool(case.case.expected.reference_answer)
-                )
+                and (grade.grader_version_id != EXACT_MATCH or has_reference)
                 and attempt.status == "succeeded"
             ):
                 observations.append(("grading_failure", grade_ref))
