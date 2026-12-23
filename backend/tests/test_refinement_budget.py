@@ -3,20 +3,19 @@ from uuid import uuid4
 
 import pytest
 
+from backend.app.accounting.schemas import CostTotals
 from backend.app.core.config import ModelPricing
 from backend.app.core.errors import ApiError
 from backend.app.evaluations.schemas import RunManifest
 from backend.app.refinement.budget import reserve_run
 from backend.app.refinement.schemas import PriceLimit, SpendRead
-from backend.app.refinement.studies import require_reservation, run_budget
+from backend.app.refinement.studies import require_reservation, run_budget, spend_read
 
 LARGE_CONTEXT_MODEL = "openai/large-context-fixture"
 
 
 def remaining(value: str) -> SpendRead:
-    return SpendRead(
-        known_cost_usd=Decimal(0), cost_unavailable=False, remaining_usd=Decimal(value)
-    )
+    return spend_read(Decimal(value), CostTotals())
 
 
 def assert_insufficient(reservations: list[str], available: str) -> None:
@@ -110,3 +109,22 @@ def test_run_budget_keeps_eight_decimal_places_and_rounds_up() -> None:
     assert run_budget(Decimal(0)).max_cost_usd is None
     assert run_budget(Decimal("0.000099991")).max_cost_usd == Decimal("0.00010000")
     assert run_budget(Decimal("10000")).max_cost_usd == Decimal("10000")
+
+
+def test_unknown_charges_leave_no_available_budget() -> None:
+    known = spend_read(Decimal("1"), CostTotals(calls=1, known_usd=Decimal("0.25"), known_calls=1))
+    assert (known.remaining_usd, known.available_budget_usd) == (Decimal("0.75"), Decimal("0.75"))
+    unknown = spend_read(
+        Decimal("1"),
+        CostTotals(calls=2, known_usd=Decimal("0.25"), known_calls=1, unknown_calls=1),
+    )
+    # The calculated remainder ignores the unknown call; nothing is available to spend.
+    assert (unknown.remaining_usd, unknown.available_budget_usd) == (Decimal("0.75"), None)
+    assert unknown.cost_unavailable
+    with pytest.raises(ApiError) as exc:
+        require_reservation([Decimal(0)], unknown)
+    assert (exc.value.status_code, exc.value.code) == (409, "study_cost_unavailable")
+    # Older clients still receive remaining_usd; the schema marks it as a calculation.
+    schema = SpendRead.model_json_schema()["properties"]
+    assert schema["remaining_usd"]["deprecated"] is True
+    assert "Null while any charge is unknown" in schema["available_budget_usd"]["description"]

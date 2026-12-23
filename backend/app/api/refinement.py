@@ -62,6 +62,7 @@ from backend.app.refinement.schemas import (
     SuiteRead,
 )
 from backend.app.refinement.studies import (
+    available_budget,
     comparison,
     held_out_index,
     require_reservation,
@@ -414,7 +415,7 @@ async def start_round(
         )
     require_budget(
         reserve_call(config.optimizer_model_id, config.prices, OPTIMIZER_OUTPUT_TOKENS),
-        spend.remaining_usd,
+        available_budget(spend),
     )
     manifest = RoundManifest(
         count=payload.count, optimizer_model_id=config.optimizer_model_id, prices=config.prices

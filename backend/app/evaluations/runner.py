@@ -185,7 +185,7 @@ class RunExecution:
         self.organization_id = project.organization_id
         self.project_id = project.id
         self.manifest = manifest
-        # Context limits make a reservation a true upper bound. Study trials freeze them.
+        # Study trials freeze context limits, which bound the reservations of requests that fit.
         self.context_limits = context_limits or {}
         # Charges of attempts recorded before the provider-call ledger existed.
         self.legacy = legacy or CostTotals()

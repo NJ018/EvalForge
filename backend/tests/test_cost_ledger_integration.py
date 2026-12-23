@@ -59,8 +59,13 @@ ROOT = Path(__file__).resolve().parents[2]
 # 1 USD per input token and nothing for output, without a context limit. Its reservations come
 # from the request: one token per UTF-8 byte plus the per-message allowance.
 LIVE = "openai/ledger-fixture"
-# 1 and 2 USD per million tokens with a 1,000-token context window, so reservations are bounds.
+# 0.01 and 2 USD per million tokens with a 100,000-token context window. Every request in these
+# tests fits the window even at one token per byte, so its reservations are true upper bounds.
 BOUNDED = "openai/ledger-bounded"
+WINDOW = 100_000
+INPUT_PRICE = Decimal("0.01")
+# The input part of a bounded reservation, in USD per million tokens.
+FULL_WINDOW = WINDOW * INPUT_PRICE
 QUESTION = "What is 2 + 2?"
 RESERVATION = Decimal(len(QUESTION.encode()) + MESSAGE_OVERHEAD_TOKENS)
 PRICE = {"effective_at": "2026-01-01T00:00:00Z"}
@@ -220,8 +225,12 @@ def workspace(monkeypatch):
                     }
                 },
                 BOUNDED: {
-                    "max_context_tokens": 1000,
-                    "pricing": {**PRICE, "input_usd_per_million": 1, "output_usd_per_million": 2},
+                    "max_context_tokens": WINDOW,
+                    "pricing": {
+                        **PRICE,
+                        "input_usd_per_million": float(INPUT_PRICE),
+                        "output_usd_per_million": 2,
+                    },
                 },
             }
         },
@@ -566,7 +575,7 @@ def test_refinement_lease_lost_before_dispatch_releases_without_sending(
     workspace, monkeypatch
 ) -> None:
     gateway = Gateway(
-        ModelResponse(model_id=BOUNDED, text=VERDICT, input_tokens=100, output_tokens=10)
+        ModelResponse(model_id=BOUNDED, text=VERDICT, input_tokens=10_000, output_tokens=10)
     )
     use(monkeypatch, gateway, "backend.app.evaluations.grading")
     jobs = point_suite(workspace, "one")
@@ -609,13 +618,13 @@ def test_stale_refinement_worker_settles_only_its_own_charge(workspace, monkeypa
     async def slow(request: ModelRequest) -> ModelResponse:
         entered.set()
         await release.wait()
-        return ModelResponse(model_id=BOUNDED, text=VERDICT, input_tokens=100, output_tokens=10)
+        return ModelResponse(model_id=BOUNDED, text=VERDICT, input_tokens=10_000, output_tokens=10)
 
     use(monkeypatch, Gateway(slow), "backend.app.evaluations.grading")
     jobs = point_suite(workspace, "one", "two")
     job = workspace.post(jobs, {"judge": JUDGE, "max_cost_usd": "0.007"}, 202)
     calls = f"{workspace.path}/provider-calls?job_id={job['id']}"
-    reserved = (Decimal(1000) + 2 * ExecutionPolicy().max_output_tokens) / 1_000_000
+    reserved = (FULL_WINDOW + 2 * ExecutionPolicy().max_output_tokens) / 1_000_000
 
     async def scenario(sessions: async_sessionmaker[AsyncSession]) -> list[Any]:
         stale = asyncio.create_task(drain_runs(workspace.settings))
@@ -1143,7 +1152,7 @@ def test_expired_ledger_leases_are_recovered_conservatively(workspace) -> None:
 def test_calibration_calls_are_reserved_and_settled(workspace, monkeypatch) -> None:
     verdict = json.dumps({"status": "graded", "score": 1, "reason": "Matches.", "evidence": "4"})
     gateway = Gateway(
-        ModelResponse(model_id=BOUNDED, text=verdict, input_tokens=100, output_tokens=10)
+        ModelResponse(model_id=BOUNDED, text=verdict, input_tokens=10_000, output_tokens=10)
     )
     use(monkeypatch, gateway, "backend.app.evaluations.grading")
     example = {
@@ -1173,10 +1182,11 @@ def test_calibration_calls_are_reserved_and_settled(workspace, monkeypatch) -> N
         ("calibration", "context_limit", "settled")
     ] * 2
     for row in rows:
-        assert Decimal(row["reserved_cost_usd"]) == (Decimal(1000) + 2 * output) / 1_000_000
+        assert Decimal(row["reserved_cost_usd"]) == (FULL_WINDOW + 2 * output) / 1_000_000
         assert Decimal(row["actual_cost_usd"]) == Decimal("0.00012")
     assert Decimal(result["spend"]["known_cost_usd"]) == Decimal("0.00024")
     assert Decimal(result["spend"]["remaining_usd"]) == Decimal("0.007") - Decimal("0.00024")
+    assert result["spend"]["available_budget_usd"] == result["spend"]["remaining_usd"]
 
     # Without usage, each charge is held at its context-bound reservation, never at zero.
     silent = Gateway(ModelResponse(model_id=BOUNDED, text=verdict))
@@ -1187,15 +1197,17 @@ def test_calibration_calls_are_reserved_and_settled(workspace, monkeypatch) -> N
     assert finished["status"] == "completed", finished
     rows = workspace.get(f"{workspace.path}/provider-calls?job_id={held['id']}")
     assert [(row["status"], row["actual_cost_usd"]) for row in rows] == [("unsettled", None)] * 2
-    reserved = (Decimal(1000) + 2 * output) / 1_000_000
+    reserved = (FULL_WINDOW + 2 * output) / 1_000_000
     assert finished["spend"]["unsettled_cost_calls"] == 2
     assert Decimal(finished["spend"]["unsettled_cost_usd"]) == 2 * reserved
     assert finished["spend"]["known_cost_usd"] == "0"
     assert Decimal(finished["spend"]["remaining_usd"]) == Decimal("0.007") - 2 * reserved
+    # Unsettled at a proven maximum, so the balance is still known.
+    assert finished["spend"]["available_budget_usd"] == finished["spend"]["remaining_usd"]
 
     # A judge that reports far more usage than its reservation stops the job after one call.
     heavy = Gateway(
-        ModelResponse(model_id=BOUNDED, text=verdict, input_tokens=10_000, output_tokens=10)
+        ModelResponse(model_id=BOUNDED, text=verdict, input_tokens=1_000_000, output_tokens=10)
     )
     use(monkeypatch, heavy, "backend.app.evaluations.grading")
     over = workspace.post(jobs, {"judge": judge, "max_cost_usd": "0.007"}, 202)
@@ -1280,14 +1292,17 @@ def test_optimizer_calls_reserve_against_the_study_budget(workspace, monkeypatch
     study_id, study_path, _ = color_study(workspace)
     gateway = Gateway(
         ModelResponse(
-            model_id=BOUNDED, text=json.dumps(OPTIMIZER_BATCH), input_tokens=500, output_tokens=40
+            model_id=BOUNDED,
+            text=json.dumps(OPTIMIZER_BATCH),
+            input_tokens=50_000,
+            output_tokens=40,
         )
     )
     use(monkeypatch, gateway, "backend.app.refinement.generation")
     workspace.post(f"{study_path}/rounds", {"count": 1}, 202)
     assert drain(workspace.settings)
     [row] = workspace.get(f"{workspace.path}/provider-calls?study_id={study_id}")
-    reservation = (Decimal(1000) + 2 * OPTIMIZER_OUTPUT_TOKENS) / 1_000_000
+    reservation = (FULL_WINDOW + 2 * OPTIMIZER_OUTPUT_TOKENS) / 1_000_000
     assert (row["purpose"], row["status"], row["basis"]) == (
         "optimizer",
         "settled",
@@ -1329,13 +1344,15 @@ def test_jobs_sharing_a_study_budget_cannot_reserve_the_same_balance(
 ) -> None:
     study_id, study_path, baseline = color_study(workspace)
     study = UUID(study_id)
-    reservation = (Decimal(1000) + 2 * OPTIMIZER_OUTPUT_TOKENS) / 1_000_000
+    reservation = (FULL_WINDOW + 2 * OPTIMIZER_OUTPUT_TOKENS) / 1_000_000
     # Leave room for one more optimizer reservation, not two.
     taken = Decimal(1) - reservation * Decimal("1.5")
     prices = {
         BOUNDED: PriceLimit(
-            pricing=ModelPricing(**PRICE, input_usd_per_million=1, output_usd_per_million=2),
-            max_context_tokens=1000,
+            pricing=ModelPricing(
+                **PRICE, input_usd_per_million=float(INPUT_PRICE), output_usd_per_million=2
+            ),
+            max_context_tokens=WINDOW,
         )
     }
     manifest = RoundManifest(count=1, optimizer_model_id=BOUNDED, prices=prices)
@@ -1435,12 +1452,41 @@ def test_jobs_sharing_a_study_budget_cannot_reserve_the_same_balance(
     spend = workspace.get(study_path)["spend"]
     assert Decimal(spend["reserved_cost_usd"]) == taken + reservation
     assert Decimal(spend["remaining_usd"]) == reservation / 2
+    assert Decimal(spend["available_budget_usd"]) == reservation / 2
+
+
+def test_an_unknown_study_charge_leaves_no_available_budget(workspace) -> None:
+    study_id, study_path, _ = color_study(workspace)
+
+    async def lose_call(sessions: async_sessionmaker[AsyncSession]) -> None:
+        owner = Owner(
+            organization_id=workspace.organization_id,
+            project_id=workspace.project_id,
+            purpose="optimizer",
+            study_id=UUID(study_id),
+        )
+        # A request that might not fit its window: the reservation is only an estimate.
+        plan = Plan("openai", BOUNDED, None, None, "request_estimate", 1, 0, Decimal("0.001"))
+        token = uuid4()
+        async with sessions() as session, session.begin():
+            call_id = await ledger.reserve(session, f"test:{uuid4()}", owner, plan, token)
+            assert await ledger.mark_dispatched(session, call_id, token, 30)
+            await ledger.recover(session, ProviderCall.id == call_id, "worker_lost")
+
+    database(lose_call)
+    spend = workspace.get(study_path)["spend"]
+    assert (spend["unknown_cost_calls"], spend["cost_unavailable"]) == (1, True)
+    assert spend["available_budget_usd"] is None
+    # The calculated remainder leaves the unknown call out, so it is not a balance.
+    assert Decimal(spend["remaining_usd"]) == Decimal(1)
+    refused = workspace.post(f"{study_path}/rounds", {"count": 1}, 409)
+    assert refused["error"]["code"] == "study_cost_unavailable"
 
 
 def test_study_work_is_serialized_so_allocations_never_overlap(workspace, monkeypatch) -> None:
     _, study_path, _ = color_study(workspace)
     reply_batch = ModelResponse(
-        model_id=BOUNDED, text=json.dumps(OPTIMIZER_BATCH), input_tokens=500, output_tokens=40
+        model_id=BOUNDED, text=json.dumps(OPTIMIZER_BATCH), input_tokens=50_000, output_tokens=40
     )
     use(monkeypatch, Gateway(reply_batch), "backend.app.refinement.generation")
     rounds = f"{study_path}/rounds"
@@ -1462,7 +1508,7 @@ def test_study_work_is_serialized_so_allocations_never_overlap(workspace, monkey
 
 def test_draft_calls_are_recorded_even_when_the_draft_fails(workspace, monkeypatch) -> None:
     gateway = Gateway(
-        ModelResponse(model_id=BOUNDED, text="not a draft", input_tokens=500, output_tokens=20)
+        ModelResponse(model_id=BOUNDED, text="not a draft", input_tokens=50_000, output_tokens=20)
     )
     use(monkeypatch, gateway, "backend.app.evaluations.authoring")
     failed = workspace.post(
@@ -1478,7 +1524,7 @@ def test_draft_calls_are_recorded_even_when_the_draft_fails(workspace, monkeypat
     [row] = workspace.get(f"{workspace.path}/provider-calls")
     assert (row["purpose"], row["status"], row["basis"]) == ("draft", "settled", "context_limit")
     assert Decimal(row["actual_cost_usd"]) == Decimal("0.00054")
-    assert Decimal(row["reserved_cost_usd"]) == (Decimal(1000) + 2 * 4096) / 1_000_000
+    assert Decimal(row["reserved_cost_usd"]) == (FULL_WINDOW + 2 * 4096) / 1_000_000
 
 
 def test_migration_round_trip_preserves_history_without_backfill(workspace) -> None:

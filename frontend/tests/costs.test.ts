@@ -103,6 +103,7 @@ describe("budget summaries", () => {
     exceeded_reservation_calls: 0,
     cost_unavailable: false,
     remaining_usd: "0.00676",
+    available_budget_usd: "0.00676",
   };
 
   test("show known cost and the remaining budget", () => {
@@ -118,7 +119,9 @@ describe("budget summaries", () => {
       unknown_cost_calls: 2,
       exceeded_reservation_calls: 1,
       cost_unavailable: true,
-      remaining_usd: "0",
+      // The calculated remainder leaves the unknown calls out. It is never shown as available.
+      remaining_usd: "0.987520",
+      available_budget_usd: null,
     }, "1");
     assert.equal(summary, [
       "$0.00024 known cost of $1",

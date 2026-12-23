@@ -73,6 +73,8 @@ def comparison(current: RunDetail, baseline: RunDetail) -> ComparisonRead:
 
 
 def spend_read(limit: Decimal, totals: CostTotals) -> SpendRead:
+    remaining = max(Decimal(0), limit - totals.committed_usd)
+    unknown = totals.unknown_calls > 0
     return SpendRead(
         known_cost_usd=totals.known_usd,
         reserved_cost_usd=totals.reserved_usd,
@@ -80,9 +82,21 @@ def spend_read(limit: Decimal, totals: CostTotals) -> SpendRead:
         unsettled_cost_calls=totals.unsettled_calls,
         unknown_cost_calls=totals.unknown_calls,
         exceeded_reservation_calls=totals.exceeded_calls,
-        cost_unavailable=totals.unknown_calls > 0,
-        remaining_usd=max(Decimal(0), limit - totals.committed_usd),
+        cost_unavailable=unknown,
+        remaining_usd=remaining,
+        available_budget_usd=None if unknown else remaining,
     )
+
+
+def available_budget(spend: SpendRead) -> Decimal:
+    """The amount new study work may reserve. Refuses while any earlier charge is unknown."""
+    if spend.available_budget_usd is None:
+        raise ApiError(
+            409,
+            "study_cost_unavailable",
+            "The study cannot reserve more work because an earlier call has unknown cost.",
+        )
+    return spend.available_budget_usd
 
 
 async def study_legacy_totals(session: AsyncSession, study: OptimizationStudy) -> CostTotals:
@@ -134,12 +148,7 @@ def validate_idle(jobs: list[RefinementJob], runs: list[RunDetail], spend: Spend
         run.status not in TERMINAL_RUNS for run in runs
     ):
         raise ApiError(409, "study_busy", "Wait for the active study work to finish.")
-    if spend.cost_unavailable:
-        raise ApiError(
-            409,
-            "study_cost_unavailable",
-            "The study cannot reserve more work because an earlier call has unknown cost.",
-        )
+    available_budget(spend)
 
 
 MONEY_PRECISION = Decimal("0.00000001")
@@ -178,9 +187,10 @@ def trial_manifest(
 def require_reservation(reservations: list[Decimal], spend: SpendRead) -> None:
     # Check the raw estimates before any RunBudget exists. An estimate above the budget
     # model's 10,000 USD cap must fail as an insufficient budget, not as a server error.
-    require_budget(sum(reservations, Decimal(0)), spend.remaining_usd)
+    available = available_budget(spend)
+    require_budget(sum(reservations, Decimal(0)), available)
     # Rounding each reservation up can still cross the remaining budget.
-    require_budget(sum(map(reserved_limit, reservations), Decimal(0)), spend.remaining_usd)
+    require_budget(sum(map(reserved_limit, reservations), Decimal(0)), available)
 
 
 async def study_candidates(session: AsyncSession, study_id: UUID) -> list[PromptCandidate]:

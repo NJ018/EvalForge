@@ -163,13 +163,17 @@ def model_plan(
     if price is None:
         return Plan(provider, model_id, None, None, "unpriced", None, output, None)
     pricing = pricing_snapshot(price)
+    estimate = request_input_bound(request)
+    basis: Literal["context_limit", "request_estimate"] = "request_estimate"
+    max_input = estimate
     if context_limit is not None:
-        # The context window bounds every prompt the provider accepts.
-        basis: Literal["context_limit", "request_estimate"] = "context_limit"
+        # The registered window is reserved either way. It is a true upper bound only when the
+        # request fits inside it even at one token per byte: then the bound holds whether or not
+        # the registry states the provider's full window. A request that might not fit could be
+        # billed above the window, so its charge stays unknown if it is never settled.
         max_input = context_limit
-    else:
-        basis = "request_estimate"
-        max_input = request_input_bound(request)
+        if estimate <= context_limit:
+            basis = "context_limit"
     reserved = (
         Decimal(pricing["input_usd_per_million"]) * max_input
         + Decimal(pricing["output_usd_per_million"]) * output
@@ -525,15 +529,40 @@ async def run_legacy_totals(session: AsyncSession, run_id: UUID) -> CostTotals:
     return totals
 
 
+class UnmeteredCall(RuntimeError):
+    """A model call was attempted without a meter, so it was not sent."""
+
+
 _meter: ContextVar[Meter | None] = ContextVar("provider_call_meter", default=None)
+_unmetered_allowed: ContextVar[bool] = ContextVar("unmetered_calls_allowed", default=False)
+
+
+@contextmanager
+def unmetered_calls_for_tests() -> Iterator[None]:
+    """Let tests call request builders against fake gateways without a ledger row.
+
+    Application code never uses this. A test asserts that it does not.
+    """
+    token = _unmetered_allowed.set(True)
+    try:
+        yield
+    finally:
+        _unmetered_allowed.reset(token)
 
 
 async def send(gateway: ModelGateway, request: ModelRequest) -> ModelResponse:
-    """Call a model through the active meter, which records the call before dispatch."""
+    """Call a model through the active meter, which records the call before dispatch.
+
+    Without a meter the call is refused before anything is sent, so a new call site that
+    forgets to reserve fails loudly instead of spending money the ledger cannot see.
+    """
     meter = _meter.get()
-    if meter is None:
-        return await gateway.generate(request)
-    return await meter.call(gateway, request)
+    if meter is not None:
+        return await meter.call(gateway, request)
+    if not _unmetered_allowed.get():
+        logger.error("provider_call.unmetered", extra={"model_id": request.model_id})
+        raise UnmeteredCall(f"No provider-call meter is active for {request.model_id}.")
+    return await gateway.generate(request)
 
 
 class Meter:

@@ -262,7 +262,21 @@ class SpendRead(BaseModel):
     unknown_cost_calls: int = 0
     exceeded_reservation_calls: int = 0
     cost_unavailable: bool
-    remaining_usd: Decimal
+    remaining_usd: Decimal = Field(
+        description=(
+            "A calculation, not a spending balance: the limit minus known, reserved, and "
+            "unsettled charges. Calls of unknown cost are left out, so it can be positive while "
+            "nothing may be spent. Use available_budget_usd."
+        ),
+        json_schema_extra={"deprecated": True},
+    )
+    available_budget_usd: Decimal | None = Field(
+        default=None,
+        description=(
+            "What new work may reserve: the limit minus known, reserved, and unsettled charges. "
+            "Null while any charge is unknown, because then no amount is known to be available."
+        ),
+    )
 
 
 class StudyRead(StudySummary):

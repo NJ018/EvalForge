@@ -23,6 +23,7 @@ class JsonFormatter(logging.Formatter):
             "job_id",
             # Provider-call ledger events.
             "call_id",
+            "model_id",
             "basis",
             "count",
             "observed_cost_usd",

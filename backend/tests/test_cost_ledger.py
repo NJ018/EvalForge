@@ -1,10 +1,12 @@
 """Provider-call ledger rules that need no database: plans, settlement, totals, and reports."""
 
+import ast
 import asyncio
 import json
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,8 +19,10 @@ from backend.app.accounting.ledger import (
     STRUCTURED_OVERHEAD_TOKENS,
     Meter,
     Outcome,
+    UnmeteredCall,
     metering,
     send,
+    unmetered_calls_for_tests,
 )
 from backend.app.accounting.schemas import (
     CostTotals,
@@ -96,6 +100,30 @@ def test_plans_choose_the_strongest_available_bound() -> None:
     assert estimate.reserved == 4 + MESSAGE_OVERHEAD_TOKENS
     structured = ledger.request_input_bound(request(response_format=CallMetrics))
     assert structured > 3 + MESSAGE_OVERHEAD_TOKENS + STRUCTURED_OVERHEAD_TOKENS
+
+
+def test_a_context_window_is_a_bound_only_for_requests_that_certainly_fit_it() -> None:
+    small = request(max_output_tokens=100)
+    fits = ledger.request_input_bound(small)
+    assert fits == 3 + MESSAGE_OVERHEAD_TOKENS
+    edge = ledger.model_plan(small, pricing(3, 15), fits)
+    assert (edge.basis, edge.max_input_tokens) == ("context_limit", fits)
+    # One byte too many for the registered window: if the registry understates the provider's
+    # window, the request could be billed for more input than was reserved.
+    over = ledger.model_plan(small, pricing(3, 15), fits - 1)
+    assert (over.basis, over.max_input_tokens) == ("request_estimate", fits - 1)
+    # The window is still what is reserved, so budget checks are unchanged.
+    assert over.reserved == (Decimal(3) * (fits - 1) + Decimal(15) * 100) / 1_000_000
+    # A structured request carries the provider's formatting allowance, so a tiny window
+    # cannot be shown to hold it.
+    structured = request(response_format=CallMetrics)
+    assert ledger.model_plan(structured, pricing(1, 1), 1000).basis == "request_estimate"
+    assert ledger.model_plan(structured, pricing(1, 1), 100_000).basis == "context_limit"
+    # Without a proven bound, a call that never settles has unknown cost, not its reservation.
+    lost = row(status="unsettled", basis=over.basis, reserved_cost_usd=over.reserved)
+    assert ledger.row_totals(lost).unknown_calls == 1
+    held = row(status="unsettled", basis=edge.basis, reserved_cost_usd=edge.reserved)
+    assert ledger.row_totals(held).unsettled_usd == edge.reserved
     http = ledger.http_plan("endpoint")
     assert (http.provider, http.basis, http.reserved, http.model_id) == (
         "http",
@@ -457,9 +485,6 @@ def test_meter_records_every_outcome_including_interruptions() -> None:
                 await send(Provider(GatewayError("model_unavailable", "x", sent=False)), request())
             with pytest.raises(asyncio.CancelledError):
                 await send(Provider(asyncio.CancelledError()), request())
-        unmetered = Provider(response)
-        assert await send(unmetered, request()) is response
-        assert unmetered.calls == 1
         return [outcome for _, outcome in meter.pending]
 
     first, unsent, cancelled = asyncio.run(scenario())
@@ -467,3 +492,68 @@ def test_meter_records_every_outcome_including_interruptions() -> None:
     assert (unsent.error_code, unsent.sent) == ("model_unavailable", False)
     # A cancelled request may already have reached the provider.
     assert (cancelled.error_code, cancelled.sent) == ("request_interrupted", True)
+
+
+def test_send_without_a_meter_is_refused_before_dispatch(caplog: pytest.LogCaptureFixture) -> None:
+    response = ModelResponse(model_id=MODEL, text="x", input_tokens=1, output_tokens=1)
+    for model_id in (MODEL, MOCK_MODEL):
+        provider = Provider(response)
+        with caplog.at_level(logging.ERROR, logger="evalforge.accounting"):
+            with pytest.raises(UnmeteredCall):
+                asyncio.run(send(provider, request().model_copy(update={"model_id": model_id})))
+        # Nothing left the process, so there is nothing the ledger failed to record.
+        assert provider.calls == 0
+    assert [record.message for record in caplog.records] == ["provider_call.unmetered"] * 2
+    assert json.loads(JsonFormatter().format(caplog.records[0]))["model_id"] == MODEL
+
+
+def test_tests_can_opt_out_of_metering_explicitly_and_only_within_the_block() -> None:
+    response = ModelResponse(model_id=MODEL, text="x", input_tokens=1, output_tokens=1)
+    provider = Provider(response)
+
+    async def scenario() -> None:
+        with unmetered_calls_for_tests():
+            assert await send(provider, request()) is response
+        with pytest.raises(UnmeteredCall):
+            await send(provider, request())
+
+    asyncio.run(scenario())
+    assert provider.calls == 1
+
+
+APP = Path(__file__).resolve().parents[1] / "app"
+# The only code allowed to call a gateway directly. Meter.call is what send() uses; the run
+# executor reserves and commits dispatch before its own call; MockTarget is a local fixture.
+DIRECT_GATEWAY_CALLS = {
+    ("accounting/ledger.py", "call"),
+    ("accounting/ledger.py", "send"),
+    ("evaluations/runner.py", "execute_target"),
+    ("gateway/mock.py", "execute"),
+}
+
+
+def direct_gateway_calls() -> set[tuple[str, str]]:
+    found = set()
+    for path in APP.rglob("*.py"):
+        tree = ast.parse(path.read_text(), str(path))
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(function):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "generate"
+                ):
+                    found.add((path.relative_to(APP).as_posix(), function.name))
+    return found
+
+
+def test_application_code_cannot_bypass_the_ledger() -> None:
+    assert direct_gateway_calls() == DIRECT_GATEWAY_CALLS
+    opt_outs = [
+        path.relative_to(APP).as_posix()
+        for path in APP.rglob("*.py")
+        if "unmetered_calls_for_tests" in path.read_text()
+    ]
+    assert opt_outs == ["accounting/ledger.py"]

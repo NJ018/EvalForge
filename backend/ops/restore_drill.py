@@ -53,18 +53,39 @@ def snapshot(database: str, tables: list[str], *, legacy: bool = False) -> str:
     )
 
 
-# PostgreSQL rewrites the casts of an IN list when it restores a CHECK constraint or a partial
-# index, so definitions compare without casts and parentheses.
-CASTS = re.compile(r"::[a-z ]+(\[\])?|[()]")
+# PostgreSQL stores `column IN ('a', 'b')` on a varchar column as one cast of the whole array:
+#     ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])
+# Restoring the dumped definition re-parses it and stores a cast of each element instead:
+#     ANY (ARRAY[('a'::character varying)::text, ('b'::character varying)::text])
+# Both compare the same text values, so that form alone is rewritten. Every other difference in a
+# definition, including any other cast or parenthesis, is reported.
+VARCHAR = r"'(?:[^']|'')*'::character varying"
+VARCHAR_ARRAY = re.compile(rf"\(ARRAY\[({VARCHAR}(?:, {VARCHAR})*)\]\)::text\[\]")
+VARCHAR_ITEM = re.compile(VARCHAR)
+
+
+def restored_form(definition: str) -> str:
+    """Write a varchar IN list the way PostgreSQL stores it after a restore."""
+    return VARCHAR_ARRAY.sub(
+        lambda match: (
+            "ARRAY[" + ", ".join(f"({item})::text" for item in VARCHAR_ITEM.findall(match[1])) + "]"
+        ),
+        definition,
+    )
 
 
 def schema(database: str) -> list[str]:
     """Columns, constraints, and indexes, which the data snapshot alone does not cover."""
     listing = query(
         database,
-        "SELECT 'column', table_name || '.' || column_name, "
-        "concat_ws(' ', data_type, is_nullable, column_default) "
-        "FROM information_schema.columns WHERE table_schema = 'public' "
+        # format_type keeps the precision and length that information_schema data types omit.
+        "SELECT 'column', c.relname || '.' || a.attname, "
+        "concat_ws(' ', format_type(a.atttypid, a.atttypmod), "
+        "CASE WHEN a.attnotnull THEN 'NOT NULL' ELSE 'NULL' END, pg_get_expr(d.adbin, d.adrelid)) "
+        "FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid "
+        "LEFT JOIN pg_attrdef AS d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
+        "WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') "
+        "AND a.attnum > 0 AND NOT a.attisdropped "
         "UNION ALL SELECT 'constraint', conrelid::regclass::text || '.' || conname, "
         "pg_get_constraintdef(oid) FROM pg_constraint "
         "WHERE connamespace = 'public'::regnamespace "
@@ -72,7 +93,12 @@ def schema(database: str) -> list[str]:
         "FROM pg_indexes WHERE schemaname = 'public' "
         "ORDER BY 1, 2, 3",
     )
-    return [CASTS.sub("", line) for line in listing.splitlines()]
+    return [restored_form(line) for line in listing.splitlines()]
+
+
+def schema_differences(expected: list[str], actual: list[str]) -> list[str]:
+    """The names of columns, constraints, and indexes whose definitions differ."""
+    return sorted({line.split("|")[1] for line in set(expected) ^ set(actual)})
 
 
 def migrations(database: str, action: str, revision: str) -> None:
@@ -130,8 +156,11 @@ def verify(source: str) -> tuple[str, str]:
             # Same-schema recovery: every row of every table, provider-call ledger included.
             if snapshot(target, tables) != expected:
                 raise ValueError("The restored data differs from the source snapshot.")
-            if schema(target) != expected_schema:
-                raise ValueError("The restored columns, constraints, or indexes differ.")
+            if differences := schema_differences(expected_schema, schema(target)):
+                raise ValueError(
+                    "The restored columns, constraints, or indexes differ: "
+                    + ", ".join(differences)
+                )
             # Downgrade testing: tables added after 0007 are dropped by the round trip by design,
             # so only older data compares. Their contents survive only in the verified backup.
             newer = {

@@ -24,7 +24,10 @@ export type Spend = {
   unknown_cost_calls: number;
   exceeded_reservation_calls: number;
   cost_unavailable: boolean;
+  /** @deprecated A calculation that leaves out calls of unknown cost. Use available_budget_usd. */
   remaining_usd: string;
+  /** What new work may reserve. Null while any charge is unknown. */
+  available_budget_usd: string | null;
 };
 
 const DECIMAL = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
@@ -109,8 +112,8 @@ export function spendSummary(spend: Spend, limit: string): string {
   if (spend.exceeded_reservation_calls > 0) {
     parts.push(`${calls(spend.exceeded_reservation_calls)} charged above reservation`);
   }
-  parts.push(spend.cost_unavailable
+  parts.push(spend.available_budget_usd == null
     ? `${calls(spend.unknown_cost_calls)} with unknown cost, so no budget is available`
-    : `${usd(spend.remaining_usd)} available`);
+    : `${usd(spend.available_budget_usd)} available`);
   return parts.join(" · ");
 }
