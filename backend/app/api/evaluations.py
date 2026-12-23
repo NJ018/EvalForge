@@ -1,9 +1,12 @@
-from typing import Annotated
-from uuid import UUID
+from collections.abc import Coroutine
+from typing import Annotated, Any
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import func, select
 
+from backend.app.accounting import ledger
+from backend.app.accounting.ledger import Meter, Owner, metering
 from backend.app.api.projects import Actor, Session, get_project
 from backend.app.core.config import ModelPricing, Settings
 from backend.app.core.errors import ApiError
@@ -14,6 +17,7 @@ from backend.app.db.models import (
     DatasetVersion,
     EvaluationRun,
     Project,
+    ProviderCall,
     RunCase,
     Target,
     TargetRevision,
@@ -61,6 +65,7 @@ from backend.app.evaluations.schemas import (
     parse_dataset,
 )
 from backend.app.evidence.service import run_traces
+from backend.app.gateway.base import ModelRequest
 from backend.app.gateway.mock import MOCK_MODEL
 from backend.app.gateway.routing import AvailableModel, available_models
 
@@ -446,7 +451,11 @@ async def run_detail(run: EvaluationRun, session: Session) -> RunDetail:
         **summary.model_dump(),
         cases=cases,
         result=release_result(summary, cases),
-        metrics=run_metrics(summary, cases),
+        metrics=run_metrics(
+            summary,
+            cases,
+            list(await session.scalars(select(ProviderCall).where(ProviderCall.run_id == run.id))),
+        ),
     )
 
 
@@ -540,6 +549,43 @@ async def rerun(
     return await save_run(session, run.project_id, manifest, dataset, run.id)
 
 
+class DraftMeter(Meter):
+    """Records authoring calls. No run or study budget covers them; the draft quota limits them."""
+
+    def __init__(self, session: Session, project: Project, model: AvailableModel) -> None:
+        super().__init__()
+        self.session = session
+        self.project = project
+        self.model = model
+        self.token = uuid4()
+
+    async def open(self, request: ModelRequest) -> UUID:
+        plan = ledger.model_plan(request, self.model.pricing, self.model.max_context_tokens)
+        owner = Owner(
+            organization_id=self.project.organization_id,
+            project_id=self.project.id,
+            purpose="draft",
+        )
+        call_id = await ledger.reserve(self.session, f"draft:{uuid4()}", owner, plan, self.token)
+        await ledger.mark_dispatched(self.session, call_id, self.token, request.timeout_seconds)
+        # The row is durable before the request leaves.
+        await self.session.commit()
+        return call_id
+
+
+async def metered_draft[T](
+    session: Session, project: Project, model: AvailableModel, work: Coroutine[Any, Any, T]
+) -> T:
+    meter = DraftMeter(session, project, model)
+    try:
+        with metering(meter):
+            return await work
+    finally:
+        if meter.pending:
+            await meter.settle_pending(session, meter.token)
+            await session.commit()
+
+
 @router.post("/projects/{project_id}/drafts/plan")
 async def draft_plan(
     payload: PlanRequest,
@@ -558,13 +604,18 @@ async def draft_plan(
     )
     if revision is None:
         raise ApiError(404, "target_revision_not_found", "Target revision not found.")
-    require_model(payload.model_id, request, actor, structured_output=True)
+    model = require_model(payload.model_id, request, actor, structured_output=True)
     await reserve_draft_call(session, project)
-    return await plan_draft(
-        request.app.state.settings,
-        actor.organization_id,
-        payload,
-        "http" if revision.http_config else "model",
+    return await metered_draft(
+        session,
+        project,
+        model,
+        plan_draft(
+            request.app.state.settings,
+            actor.organization_id,
+            payload,
+            "http" if revision.http_config else "model",
+        ),
     )
 
 
@@ -576,9 +627,12 @@ async def draft_cases(
     request: Request,
     actor: Actor,
 ) -> DatasetDraft:
-    require_model(payload.model_id, request, actor, structured_output=True)
+    model = require_model(payload.model_id, request, actor, structured_output=True)
     await reserve_draft_call(session, project)
-    return await generate_cases(request.app.state.settings, actor.organization_id, payload)
+    settings = request.app.state.settings
+    return await metered_draft(
+        session, project, model, generate_cases(settings, actor.organization_id, payload)
+    )
 
 
 @router.post("/projects/{project_id}/drafts/review")
@@ -589,6 +643,9 @@ async def review_cases(
     request: Request,
     actor: Actor,
 ) -> DatasetReview:
-    require_model(payload.model_id, request, actor, structured_output=True)
+    model = require_model(payload.model_id, request, actor, structured_output=True)
     await reserve_draft_call(session, project)
-    return await validate_cases(request.app.state.settings, actor.organization_id, payload)
+    settings = request.app.state.settings
+    return await metered_draft(
+        session, project, model, validate_cases(settings, actor.organization_id, payload)
+    )

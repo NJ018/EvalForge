@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from random import uniform
@@ -9,9 +10,20 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.accounting import ledger
+from backend.app.accounting.ledger import CallRefused, Meter, Outcome, Owner, Plan, metering
+from backend.app.accounting.schemas import ZERO, CostTotals
 from backend.app.core.config import Settings
-from backend.app.db.models import CaseAttempt, DatasetVersion, EvaluationRun, Project, RunCase
-from backend.app.evaluations.grading import exact_match, grade_with_judge
+from backend.app.db.models import (
+    CaseAttempt,
+    DatasetVersion,
+    EvaluationRun,
+    OptimizationStudy,
+    Project,
+    ProviderCall,
+    RunCase,
+)
+from backend.app.evaluations.grading import exact_match, grade_with_judge, judge_request
 from backend.app.evaluations.http_target import (
     HttpTargetError,
     HttpTargetResponse,
@@ -63,6 +75,8 @@ async def finish_run(
     run.error = error.model_dump() if error else None
     run.lease_token = None
     run.lease_expires_at = None
+    # Calls still in flight keep their reservation as an unsettled charge.
+    await ledger.recover(session, ProviderCall.run_id == run.id, f"run_{status}")
     if status == "completed":
         return
 
@@ -107,6 +121,9 @@ async def claim_next(session: AsyncSession) -> tuple[UUID, UUID] | None:
                 expired_run.status = "queued"
                 expired_run.lease_token = None
                 expired_run.lease_expires_at = None
+                # The previous worker's lease is fenced from here on. Its unsent reservations
+                # are released and its sent calls stay charged at their reservation.
+                await ledger.recover(session, ProviderCall.run_id == expired_run.id, "worker_lost")
 
         run = await session.scalar(
             select(EvaluationRun)
@@ -156,17 +173,22 @@ class RunExecution:
         settings: Settings,
         run_id: UUID,
         lease: UUID,
-        organization_id: UUID,
+        project: Project,
         manifest: RunManifest,
+        context_limits: dict[str, int] | None = None,
+        legacy: CostTotals | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
         self.run_id = run_id
         self.lease = lease
-        self.organization_id = organization_id
+        self.organization_id = project.organization_id
+        self.project_id = project.id
         self.manifest = manifest
-        self.known_cost = Decimal(0)
-        self.unknown_cost = False
+        # Study trials freeze context limits, which bound the reservations of requests that fit.
+        self.context_limits = context_limits or {}
+        # Charges of attempts recorded before the provider-call ledger existed.
+        self.legacy = legacy or CostTotals()
 
     async def locked_run(self) -> EvaluationRun | None:
         return await self.session.scalar(
@@ -181,31 +203,37 @@ class RunExecution:
             .with_for_update()
         )
 
-    def record_cost(self, metrics: CallMetrics | None) -> None:
-        if metrics is None or metrics.estimated_cost_usd is None:
-            self.unknown_cost = True
-        else:
-            self.known_cost += metrics.estimated_cost_usd
+    def plan(self, request: ModelRequest) -> Plan:
+        return ledger.model_plan(
+            request,
+            self.manifest.model_prices.get(request.model_id),
+            self.context_limits.get(request.model_id),
+        )
 
-    def load_cost(self, attempts: list[CaseAttempt]) -> None:
-        for attempt in attempts:
-            if attempt.status != "running":
-                self.record_cost(
-                    CallMetrics.model_validate(attempt.metrics) if attempt.metrics else None
-                )
-            if attempt.grades is not None and attempt.judge_started_at is not None:
-                judge = next(
-                    (
-                        Grade.model_validate(item)
-                        for item in attempt.grades
-                        if item["grader_version_id"] == RUBRIC_JUDGE
-                    ),
-                    None,
-                )
-                if judge is not None and judge.metrics is not None:
-                    self.record_cost(judge.metrics)
+    def owner(self, purpose: str, case_id: str, repeat: int, number: int) -> Owner:
+        trial = self.manifest.prompt_trial
+        return Owner(
+            organization_id=self.organization_id,
+            project_id=self.project_id,
+            purpose="judge" if purpose == "judge" else "target",
+            study_id=trial.study_id if trial is not None else None,
+            run_id=self.run_id,
+            case_id=case_id,
+            repeat=repeat,
+            attempt_number=number,
+        )
 
-    def budget_error(self, run: EvaluationRun, *, finished: bool = False) -> ErrorInfo | None:
+    async def reserve(
+        self, purpose: str, case_id: str, repeat: int, number: int, plan: Plan
+    ) -> UUID:
+        key = f"run:{self.run_id}:{case_id}:{repeat}:{number}:{purpose}"
+        return await ledger.reserve(
+            self.session, key, self.owner(purpose, case_id, repeat, number), plan, self.lease
+        )
+
+    async def budget_error(
+        self, run: EvaluationRun, reserved: Decimal | None, *, finished: bool = False
+    ) -> ErrorInfo | None:
         budget = self.manifest.budget
         if budget.max_duration_seconds is not None and run.started_at is not None:
             if datetime.now(UTC) >= run.started_at + timedelta(seconds=budget.max_duration_seconds):
@@ -213,30 +241,55 @@ class RunExecution:
                     code="time_budget_exhausted", message="The run reached its time limit."
                 )
         if budget.max_cost_usd is not None:
-            if self.unknown_cost:
+            # The run row is locked, so no other worker can reserve against this budget now.
+            totals = await ledger.scope_totals(self.session, ProviderCall.run_id == self.run_id)
+            totals += self.legacy
+            if totals.unknown_calls or (not finished and reserved is None):
                 return ErrorInfo(
                     code="cost_unavailable",
                     message="A call did not report enough usage to enforce the cost limit.",
                 )
+            committed = totals.committed_usd
             limit = budget.max_cost_usd
-            if self.known_cost > limit or (self.known_cost == limit and not finished):
+            exhausted = committed > limit
+            if not finished and reserved is not None:
+                # A fully committed run admits nothing more, not even a zero-cost call.
+                exhausted = exhausted or committed >= limit or committed + reserved > limit
+            if exhausted:
                 return ErrorInfo(
                     code="cost_budget_exhausted", message="The run reached its cost limit."
                 )
         return None
 
-    async def allow_call(self) -> bool:
+    async def admit(self, reserved: Decimal | None) -> EvaluationRun | None:
+        """Inside a transaction, stop the run if needed or extend its lease for one more call."""
         run = await self.locked_run()
         if run is None:
-            return False
+            return None
         if run.status == "cancelling":
             await finish_run(self.session, run, "cancelled")
-            return False
-        if error := self.budget_error(run):
+            return None
+        if error := await self.budget_error(run, reserved):
             await finish_run(self.session, run, "budget_exhausted", error)
-            return False
+            return None
         run.lease_expires_at = datetime.now(UTC) + CASE_LEASE
-        return True
+        return run
+
+    async def dispatch(self, call_id: UUID, timeout_seconds: int) -> bool:
+        """Commit the dispatched state before any request leaves the worker."""
+        async with self.session.begin():
+            if await self.locked_run() is not None and await ledger.mark_dispatched(
+                self.session, call_id, self.lease, timeout_seconds
+            ):
+                return True
+            await ledger.release(self.session, call_id, self.lease, "dispatch_refused")
+            return False
+
+    async def settle_late(self, settle: list[tuple[UUID, Outcome]]) -> None:
+        """Record the charge of this worker's own calls after its lease was fenced."""
+        async with self.session.begin():
+            for call_id, outcome in settle:
+                await ledger.settle(self.session, call_id, self.lease, outcome)
 
     def can_retry(self, attempt: CaseAttempt) -> bool:
         if attempt.number >= self.manifest.execution.max_attempts or not retryable(attempt):
@@ -256,8 +309,27 @@ class RunExecution:
         instructions = [system_prompt] if system_prompt else []
         if target.constraints:
             instructions.append("Required constraints\n" + "\n".join(target.constraints))
+        request = None
+        if target.http is not None:
+            plan = ledger.http_plan(target.http.endpoint_id)
+            timeout_seconds = target.http.timeout_seconds
+        else:
+            assert target.model_id is not None
+            request = ModelRequest(
+                model_id=target.model_id,
+                messages=[
+                    Message(role="system", content="\n\n".join(instructions)),
+                    *case.input.messages,
+                ]
+                if instructions
+                else case.input.messages,
+                timeout_seconds=self.manifest.execution.timeout_seconds,
+                max_output_tokens=self.manifest.execution.max_output_tokens,
+            )
+            plan = self.plan(request)
+            timeout_seconds = request.timeout_seconds
         async with self.session.begin():
-            if not await self.allow_call():
+            if await self.admit(plan.reserved) is None:
                 return None
             result = await self.session.get_one(RunCase, (self.run_id, case.id))
             result.status = "running"
@@ -271,86 +343,105 @@ class RunExecution:
                 started_at=datetime.now(UTC),
             )
             self.session.add(attempt)
+            await self.session.flush()
+            call_id = await self.reserve("target", case.id, repeat, number, plan)
 
         started = perf_counter()
         response: ModelResponse | HttpTargetResponse | None = None
         error = None
         http_status = None
-        try:
-            if target.http is not None:
-                response = await execute_http_target(
-                    self.settings,
-                    self.organization_id,
-                    target.http,
-                    self.run_id,
-                    case,
-                    repeat,
-                    number,
-                )
-                http_status = response.status_code
-            else:
-                assert target.model_id is not None
-                response = await model_gateway(
-                    self.settings, self.organization_id, target.model_id
-                ).generate(
-                    ModelRequest(
-                        model_id=target.model_id,
-                        messages=[
-                            Message(role="system", content="\n\n".join(instructions)),
-                            *case.input.messages,
-                        ]
-                        if instructions
-                        else case.input.messages,
-                        timeout_seconds=self.manifest.execution.timeout_seconds,
-                        max_output_tokens=self.manifest.execution.max_output_tokens,
+        sent = True
+        gateway = None
+        if request is not None:
+            try:
+                gateway = model_gateway(self.settings, self.organization_id, request.model_id)
+            except GatewayError as exc:
+                error = ErrorInfo(code=exc.code, message=str(exc))
+                sent = exc.sent
+        if error is None:
+            if not await self.dispatch(call_id, timeout_seconds):
+                return None
+            try:
+                if target.http is not None:
+                    response = await execute_http_target(
+                        self.settings,
+                        self.organization_id,
+                        target.http,
+                        self.run_id,
+                        case,
+                        repeat,
+                        number,
                     )
-                )
-        except GatewayError as exc:
-            error = ErrorInfo(code=exc.code, message=str(exc))
-            if isinstance(exc, HttpTargetError):
-                http_status = exc.status_code
+                    http_status = response.status_code
+                else:
+                    assert gateway is not None and request is not None
+                    response = await gateway.generate(request)
+            except GatewayError as exc:
+                error = ErrorInfo(code=exc.code, message=str(exc))
+                sent = exc.sent
+                if isinstance(exc, HttpTargetError):
+                    http_status = exc.status_code
 
         model_response = response if isinstance(response, ModelResponse) else None
         metrics = call_metrics(started, model_response, target.model_id, self.manifest.model_prices)
+        outcome = Outcome(
+            response=model_response,
+            error_code=error.code if error else None,
+            sent=sent,
+            request_id=response.trace_id if isinstance(response, HttpTargetResponse) else None,
+        )
         async with self.session.begin():
-            if await self.locked_run() is None:
-                return None
-            attempt.finished_at = datetime.now(UTC)
-            attempt.metrics = metrics.model_dump(mode="json")
-            attempt.status = "succeeded" if response else "error"
-            attempt.output = response.text if response else None
-            attempt.reported_model_id = model_response.model_id if model_response else None
-            attempt.http_status = http_status
-            attempt.trace_id = (
-                response.trace_id if isinstance(response, HttpTargetResponse) else None
-            )
-            attempt.error = error.model_dump() if error else None
-            if (
-                model_response
-                and target.model_id == MOCK_MODEL
-                and not instructions
-                and len(case.input.messages) == 1
-            ):
-                message = case.input.messages[0]
-                batch = fixture_trace(message.content) if message.role == "user" else None
-                if batch is not None:
-                    await append_trace(
-                        self.session,
-                        (self.run_id, case.id, number, repeat),
-                        batch,
-                        TraceRedactor(self.settings, self.organization_id),
-                    )
-        self.record_cost(metrics)
+            fenced = await self.locked_run() is None
+            if not fenced:
+                attempt.finished_at = datetime.now(UTC)
+                attempt.metrics = metrics.model_dump(mode="json")
+                attempt.status = "succeeded" if response else "error"
+                attempt.output = response.text if response else None
+                attempt.reported_model_id = model_response.model_id if model_response else None
+                attempt.http_status = http_status
+                attempt.trace_id = (
+                    response.trace_id if isinstance(response, HttpTargetResponse) else None
+                )
+                attempt.error = error.model_dump() if error else None
+                # The charge and the result commit together.
+                await ledger.settle(self.session, call_id, self.lease, outcome)
+                if (
+                    model_response
+                    and target.model_id == MOCK_MODEL
+                    and not instructions
+                    and len(case.input.messages) == 1
+                ):
+                    message = case.input.messages[0]
+                    batch = fixture_trace(message.content) if message.role == "user" else None
+                    if batch is not None:
+                        await append_trace(
+                            self.session,
+                            (self.run_id, case.id, number, repeat),
+                            batch,
+                            TraceRedactor(self.settings, self.organization_id),
+                        )
+        if fenced:
+            await self.settle_late([(call_id, outcome)])
+            return None
         return attempt
 
     async def recover_attempt(self, attempt: CaseAttempt) -> bool:
         async with self.session.begin():
             if await self.locked_run() is None:
                 return False
+            # Normally recovered when the run was reclaimed. A sent call is never assumed free.
+            await ledger.recover(
+                self.session,
+                (ProviderCall.run_id == self.run_id)
+                & (ProviderCall.case_id == attempt.case_id)
+                & (ProviderCall.repeat == attempt.repeat)
+                & (ProviderCall.attempt_number == attempt.number)
+                & (ProviderCall.lease_token != self.lease),
+                "worker_lost",
+            )
             attempt.status = "error"
             attempt.finished_at = datetime.now(UTC)
             attempt.error = INTERRUPTED.model_dump()
-        self.record_cost(None)
         return True
 
     async def grade_attempt(self, case: DatasetCase, attempt: CaseAttempt) -> list[Grade] | None:
@@ -360,25 +451,36 @@ class RunExecution:
             else []
         )
         judge = self.manifest.judge
+        meter: JudgeMeter | None = None
         if judge is not None:
             if attempt.judge_started_at is not None:
                 grades.append(interrupted_judge(self.manifest, INTERRUPTED))
             elif attempt.output and attempt.output.strip():
+                request = judge_request(judge, self.manifest.execution, case, attempt.output)
+                plan = self.plan(request) if request is not None else None
                 async with self.session.begin():
-                    if not await self.allow_call():
+                    if await self.admit(plan.reserved if plan else ZERO) is None:
                         return None
                     attempt.judge_started_at = datetime.now(UTC)
-                grades.append(
-                    await grade_with_judge(
-                        self.settings,
-                        self.organization_id,
-                        judge,
-                        self.manifest.execution,
-                        case,
-                        attempt.output,
-                        self.manifest.model_prices,
-                    )
-                )
+                    if plan is not None:
+                        call_id = await self.reserve(
+                            "judge", case.id, attempt.repeat, attempt.number, plan
+                        )
+                        meter = JudgeMeter(self, call_id)
+                try:
+                    with metering(meter) if meter is not None else nullcontext():
+                        grade = await grade_with_judge(
+                            self.settings,
+                            self.organization_id,
+                            judge,
+                            self.manifest.execution,
+                            case,
+                            attempt.output,
+                            self.manifest.model_prices,
+                        )
+                except CallRefused:
+                    return None
+                grades.append(grade)
             else:
                 grades.append(
                     Grade(
@@ -387,12 +489,16 @@ class RunExecution:
                         reason="The judge requires a nonblank target output.",
                     )
                 )
-            if grades[-1].metrics is not None:
-                self.record_cost(grades[-1].metrics)
         async with self.session.begin():
-            if await self.locked_run() is None:
-                return None
-            attempt.grades = [grade.model_dump(mode="json") for grade in grades]
+            fenced = await self.locked_run() is None
+            if not fenced:
+                attempt.grades = [grade.model_dump(mode="json") for grade in grades]
+                if meter is not None:
+                    await meter.close(self.session)
+        if fenced:
+            if meter is not None:
+                await self.settle_late(meter.pending)
+            return None
         return grades
 
     async def evaluate_case(
@@ -442,10 +548,48 @@ class RunExecution:
                 return
             if run.status == "cancelling":
                 await finish_run(self.session, run, "cancelled")
-            elif error := self.budget_error(run, finished=True):
+            elif error := await self.budget_error(run, ZERO, finished=True):
                 await finish_run(self.session, run, "budget_exhausted", error)
             else:
                 await finish_run(self.session, run, "completed")
+
+
+class JudgeMeter(Meter):
+    """Dispatches the single judge call that the runner already reserved."""
+
+    def __init__(self, execution: RunExecution, call_id: UUID) -> None:
+        super().__init__()
+        self.execution = execution
+        self.call_id = call_id
+        self.opened = False
+
+    async def open(self, request: ModelRequest) -> UUID:
+        if self.opened:
+            raise RuntimeError("A judge reservation covers one call.")
+        self.opened = True
+        if not await self.execution.dispatch(self.call_id, request.timeout_seconds):
+            raise CallRefused
+        return self.call_id
+
+    async def close(self, session: AsyncSession) -> None:
+        """Settle the call, or release the reservation when the judge never sent it."""
+        if self.pending:
+            await self.settle_pending(session, self.execution.lease)
+        elif not self.opened:
+            await ledger.release(session, self.call_id, self.execution.lease, "not_dispatched")
+
+
+async def trial_context_limits(session: AsyncSession, manifest: RunManifest) -> dict[str, int]:
+    """Study trials reserve with the context limits frozen when the study was created."""
+    if manifest.prompt_trial is None:
+        return {}
+    study = await session.get_one(OptimizationStudy, manifest.prompt_trial.study_id)
+    prices = study.options.get("prices", {})
+    return {
+        model: limit["max_context_tokens"]
+        for model, limit in prices.items()
+        if limit.get("pricing") is not None and limit.get("max_context_tokens")
+    }
 
 
 async def drain_next(sessions: async_sessionmaker[AsyncSession], settings: Settings) -> bool:
@@ -459,13 +603,16 @@ async def drain_next(sessions: async_sessionmaker[AsyncSession], settings: Setti
                 run = await session.get_one(EvaluationRun, run_id)
                 project = await session.get_one(Project, run.project_id)
                 dataset = await session.get_one(DatasetVersion, run.dataset_version_id)
+                manifest = RunManifest.model_validate(run.manifest)
                 execution = RunExecution(
                     session,
                     settings,
                     run_id,
                     lease,
-                    project.organization_id,
-                    RunManifest.model_validate(run.manifest),
+                    project,
+                    manifest,
+                    await trial_context_limits(session, manifest),
+                    await ledger.run_legacy_totals(session, run_id),
                 )
                 completed = set(
                     await session.scalars(
@@ -482,7 +629,6 @@ async def drain_next(sessions: async_sessionmaker[AsyncSession], settings: Setti
                     )
                 )
                 latest = {(attempt.case_id, attempt.repeat): attempt for attempt in attempts}
-                execution.load_cost(attempts)
             for raw_case in dataset.cases:
                 if raw_case["id"] not in completed and not await execution.evaluate_case(
                     DatasetCase.model_validate(raw_case), latest

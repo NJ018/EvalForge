@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from backend.app.accounting.ledger import send
 from backend.app.core.config import ModelPricing, Settings
 from backend.app.evaluations.metrics import call_metrics
 from backend.app.evaluations.schemas import (
@@ -67,6 +68,40 @@ def exact_match(output: str | None, reference: str | None) -> Grade:
     )
 
 
+MAX_JUDGE_EVIDENCE = 64_000
+
+
+def judge_evidence(case: DatasetCase, output: str) -> str:
+    return json.dumps(
+        {
+            "input_messages": case.input.model_dump(mode="json")["messages"],
+            "actual_output": output,
+            "reference_answer": case.expected.reference_answer,
+            "expected_behavior": case.expected.behavior,
+        },
+        ensure_ascii=False,
+    )
+
+
+def judge_request(
+    config: JudgeConfig, execution: ExecutionPolicy, case: DatasetCase, output: str
+) -> ModelRequest | None:
+    """Build the judge request, or None when the evidence exceeds the judge input limit."""
+    evidence = judge_evidence(case, output)
+    if len(evidence) > MAX_JUDGE_EVIDENCE:
+        return None
+    return ModelRequest(
+        model_id=config.model_id,
+        messages=[
+            Message(role="system", content=f"{JUDGE_INSTRUCTIONS}\n\nRubric\n{config.rubric}"),
+            Message(role="user", content=evidence),
+        ],
+        response_format=Judgment,
+        timeout_seconds=execution.timeout_seconds,
+        max_output_tokens=execution.max_output_tokens,
+    )
+
+
 async def grade_with_judge(
     settings: Settings,
     organization_id: UUID,
@@ -82,40 +117,19 @@ async def grade_with_judge(
             status="insufficient_evidence",
             reason="The judge requires a nonblank target output.",
         )
-    evidence = json.dumps(
-        {
-            "input_messages": case.input.model_dump(mode="json")["messages"],
-            "actual_output": output,
-            "reference_answer": case.expected.reference_answer,
-            "expected_behavior": case.expected.behavior,
-        },
-        ensure_ascii=False,
-    )
+    request = judge_request(config, execution, case, output)
     reported_model_id = None
     metrics = None
     started = perf_counter()
     called = False
     try:
-        if len(evidence) > 64_000:
+        if request is None:
             raise GatewayError(
                 "judge_input_too_large", "The judge evidence exceeds the input limit."
             )
         gateway = model_gateway(settings, organization_id, config.model_id, structured_output=True)
         called = True
-        response = await gateway.generate(
-            ModelRequest(
-                model_id=config.model_id,
-                messages=[
-                    Message(
-                        role="system", content=f"{JUDGE_INSTRUCTIONS}\n\nRubric\n{config.rubric}"
-                    ),
-                    Message(role="user", content=evidence),
-                ],
-                response_format=Judgment,
-                timeout_seconds=execution.timeout_seconds,
-                max_output_tokens=execution.max_output_tokens,
-            )
-        )
+        response = await send(gateway, request)
         reported_model_id = response.model_id
         metrics = call_metrics(started, response, config.model_id, prices)
         judgment = Judgment.model_validate_json(response.text or "")

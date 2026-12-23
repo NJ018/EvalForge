@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from secrets import token_urlsafe
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from backend.app.accounting.ledger import MESSAGE_OVERHEAD_TOKENS
 from backend.app.core.config import Settings
 from backend.app.db.models import EvaluationRun
 from backend.app.gateway.base import ModelRequest, ModelResponse
@@ -179,11 +181,14 @@ def test_budget_stops_before_another_repeat_or_judge(workspace, monkeypatch, rep
             )
 
     monkeypatch.setattr("backend.app.evaluations.runner.model_gateway", lambda *args: Gateway())
+    # Each target call reserves its maximum input cost before dispatch: one token per UTF-8
+    # byte plus the message allowance, at 1 USD per input token. The limit covers one call.
+    reservation = Decimal(len(b"What is 2 + 2?") + MESSAGE_OVERHEAD_TOKENS)
     run_id = project.queue(
         project.target(LIVE_MODEL),
         project.dataset(),
         execution={"repeats_per_case": 2},
-        budget={"max_cost_usd": "1"},
+        budget={"max_cost_usd": str(reservation)},
         judge={"model_id": MOCK_MODEL, "rubric": "Match the reference."},
     )
     assert asyncio.run(drain_runs(settings))
@@ -196,8 +201,29 @@ def test_budget_stops_before_another_repeat_or_judge(workspace, monkeypatch, rep
     assert result["metrics"]["estimated_cost_usd"] == ("1.0" if reports_usage else None)
     assert result["metrics"]["input_tokens"] == (1 if reports_usage else None)
     assert result["cases"][0]["status"] == "skipped"
-    assert result["cases"][0]["attempt"]["judge_started_at"] is None
+    # A known 1 USD charge leaves room for the zero-cost mock judge but not for the second
+    # repeat's reservation. An unknown charge stops the run before the judge.
+    judged = result["cases"][0]["attempt"]["judge_started_at"] is not None
+    assert judged == reports_usage
+    assert [item["repeat"] for item in result["cases"][0]["attempts"]] == [1]
     assert calls == [LIVE_MODEL]
+    ledger = project.client.get(
+        f"{project.path}/provider-calls?run_id={run_id}", headers=project.headers
+    ).json()
+    target = next(item for item in ledger if item["purpose"] == "target")
+    assert Decimal(target["reserved_cost_usd"]) == reservation
+    assert target["basis"] == "request_estimate"
+    if reports_usage:
+        assert target["status"] == "settled"
+        assert Decimal(target["actual_cost_usd"]) == 1
+        judge = next(item for item in ledger if item["purpose"] == "judge")
+        assert (judge["status"], judge["actual_cost_usd"]) == ("settled", "0")
+        assert len(ledger) == 2
+    else:
+        # The provider reported no usage, so the charge stays unknown instead of zero.
+        assert (target["status"], target["actual_cost_usd"]) == ("unsettled", None)
+        assert target["unsettled_reason"] == "usage_unavailable"
+        assert len(ledger) == 1
 
 
 def test_time_budget_survives_recovery(workspace) -> None:

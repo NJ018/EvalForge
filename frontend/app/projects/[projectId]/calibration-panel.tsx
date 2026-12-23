@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { errorMessage, post, request } from "../../api";
+import { spendSummary } from "../../costs";
 import type { Catalog } from "../../evaluation-types";
 import type { Calibration, CalibrationSuite } from "../../refinement-types";
 
@@ -154,6 +155,7 @@ export default function CalibrationPanel({ projectPath, token, models }: {
           <div><dt>Swapped-order disagreements</dt><dd>{rate(job.agreement.swap_disagreement)} · {job.agreement.complete_pairs} complete pairs</dd></div>
           <div><dt>First position preferred</dt><dd>{rate(job.agreement.first_position_preference)} · {job.agreement.decisive_orders} decisive orders</dd></div>
         </dl>
+        {job.spend && <p className="form-note">Judge cost · {spendSummary(job.spend, job.max_cost_usd)}</p>}
         {job.agreement.summary.map((item) => <p key={item}>{item}</p>)}
         {job.observations.length > 0 && <details>
           <summary>Recorded judgments ({job.observations.length})</summary>

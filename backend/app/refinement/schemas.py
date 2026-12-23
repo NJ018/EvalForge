@@ -138,6 +138,7 @@ class CalibrationRead(BaseModel):
     observations: list[CalibrationObservation]
     agreement: Agreement
     error: ErrorInfo | None
+    spend: SpendRead | None = None
 
 
 class StudyCreate(StrictModel):
@@ -252,8 +253,30 @@ class StudySummary(BaseModel):
 
 class SpendRead(BaseModel):
     known_cost_usd: Decimal
+    # Reservations of calls that may still be in flight.
+    reserved_cost_usd: Decimal = Decimal(0)
+    # Calls whose charge is undetermined, counted at their reserved maximum.
+    unsettled_cost_usd: Decimal = Decimal(0)
+    unsettled_cost_calls: int = 0
+    # Calls whose charge is undetermined and has no reliable upper bound.
+    unknown_cost_calls: int = 0
+    exceeded_reservation_calls: int = 0
     cost_unavailable: bool
-    remaining_usd: Decimal
+    remaining_usd: Decimal = Field(
+        description=(
+            "A calculation, not a spending balance: the limit minus known, reserved, and "
+            "unsettled charges. Calls of unknown cost are left out, so it can be positive while "
+            "nothing may be spent. Use available_budget_usd."
+        ),
+        json_schema_extra={"deprecated": True},
+    )
+    available_budget_usd: Decimal | None = Field(
+        default=None,
+        description=(
+            "What new work may reserve: the limit minus known, reserved, and unsettled charges. "
+            "Null while any charge is unknown, because then no amount is known to be available."
+        ),
+    )
 
 
 class StudyRead(StudySummary):

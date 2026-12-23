@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from backend.app.core.errors import ApiError
 
 router = APIRouter(prefix="/health", tags=["health"])
-SCHEMA_REVISION = "0008_operations"
+SCHEMA_REVISION = "0009_provider_calls"
 
 
 @router.get("/live")

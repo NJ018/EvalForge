@@ -171,6 +171,32 @@ def markdown_report(report: RunReport) -> str:
         f"- Recorded input tokens {metric(measures.input_tokens)}",
         f"- Recorded output tokens {metric(measures.output_tokens)}",
         f"- Calls with unknown cost {measures.unknown_cost_calls} of {measures.external_calls}",
+        f"- Known actual cost {metric(measures.known_cost_usd or Decimal(0), ' USD')} from "
+        f"{measures.known_cost_calls} calls",
+        f"- Active reservations {metric(measures.reserved_cost_usd, ' USD')} for "
+        f"{measures.reserved_calls} calls",
+        f"- Unsettled calls held at their reserved maximum "
+        f"{metric(measures.unsettled_cost_usd, ' USD')} for {measures.unsettled_cost_calls} calls",
+        *(
+            [
+                f"- Calls charged above their reservation {measures.exceeded_reservation_calls}, "
+                f"{metric(measures.exceeded_reservation_usd, ' USD')} over the reserved amounts"
+            ]
+            if measures.exceeded_reservation_calls
+            else []
+        ),
+        *(
+            [
+                f"- Cost limit {metric(measures.cost_limit_usd, ' USD')} · Available "
+                + (
+                    metric(measures.available_budget_usd, " USD")
+                    if measures.available_budget_usd is not None
+                    else "unavailable while some call costs are unknown"
+                )
+            ]
+            if measures.cost_limit_usd is not None
+            else []
+        ),
     ]
     if comparison := report.comparison:
         coverage_delta = comparison.grading_coverage_delta

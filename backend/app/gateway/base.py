@@ -34,12 +34,16 @@ class ModelResponse(BaseModel):
     text: str | None
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
+    # The provider's identifier for the completed request, when it returns one.
+    request_id: str | None = Field(default=None, max_length=200)
 
 
 class GatewayError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, sent: bool = True) -> None:
         super().__init__(message)
         self.code = code
+        # False only when the request certainly never left this process, so it cannot be billed.
+        self.sent = sent
 
 
 class ModelGateway(Protocol):

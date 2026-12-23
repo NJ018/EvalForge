@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -8,10 +9,12 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -244,6 +247,8 @@ class RefinementJob(Base):
     metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when a worker claims the job. Jobs finished before the provider-call ledger keep NULL.
+    lease_token: Mapped[UUID | None]
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -257,4 +262,124 @@ class PromptCandidate(Base):
     rationale: Mapped[str] = mapped_column(Text)
     source_case_ids: Mapped[list[str]] = mapped_column(JSONB)
     development_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("evaluation_runs.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+CALL_STATUSES = ("reserved", "dispatched", "settled", "unsettled", "released", "reconciled")
+CALL_PURPOSES = ("target", "judge", "calibration", "optimizer", "draft")
+CALL_BASES = ("zero_price", "context_limit", "request_estimate", "unpriced", "legacy")
+
+
+def one_of(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(value) for value in values)})"
+
+
+class ProviderCall(Base):
+    """One potentially billable external call, recorded before it is dispatched."""
+
+    __tablename__ = "provider_calls"
+    __table_args__ = (
+        CheckConstraint(one_of("status", CALL_STATUSES), name="ck_provider_calls_status"),
+        CheckConstraint(one_of("purpose", CALL_PURPOSES), name="ck_provider_calls_purpose"),
+        CheckConstraint(one_of("basis", CALL_BASES), name="ck_provider_calls_basis"),
+        CheckConstraint(
+            "(actual_cost_usd IS NOT NULL) = (status IN ('settled', 'reconciled'))",
+            name="ck_provider_calls_actual",
+        ),
+        CheckConstraint(
+            "(reserved_cost_usd IS NULL) = (basis IN ('unpriced', 'legacy'))",
+            name="ck_provider_calls_reserved",
+        ),
+        CheckConstraint(
+            "reserved_cost_usd >= 0 AND actual_cost_usd >= 0", name="ck_provider_calls_nonnegative"
+        ),
+        CheckConstraint(
+            "status NOT IN ('dispatched', 'settled', 'unsettled') OR dispatched_at IS NOT NULL",
+            name="ck_provider_calls_dispatched",
+        ),
+        CheckConstraint(
+            "status <> 'reserved' OR dispatched_at IS NULL", name="ck_provider_calls_reserved_only"
+        ),
+        CheckConstraint(
+            "num_nonnulls(run_id, refinement_job_id) <= 1", name="ck_provider_calls_owner"
+        ),
+        CheckConstraint(
+            "num_nulls(run_id, case_id, repeat, attempt_number) IN (0, 4)",
+            name="ck_provider_calls_attempt",
+        ),
+        ForeignKeyConstraint(
+            ["run_id", "case_id", "attempt_number", "repeat"],
+            [
+                "case_attempts.run_id",
+                "case_attempts.case_id",
+                "case_attempts.number",
+                "case_attempts.repeat",
+            ],
+        ),
+        Index("ix_provider_calls_project_time", "project_id", "created_at"),
+        Index(
+            "ix_provider_calls_active_lease",
+            "lease_expires_at",
+            postgresql_where=text("status IN ('reserved', 'dispatched')"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    operation_key: Mapped[str] = mapped_column(String(240), unique=True)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id"))
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"))
+    study_id: Mapped[UUID | None] = mapped_column(ForeignKey("optimization_studies.id"), index=True)
+    run_id: Mapped[UUID | None] = mapped_column(ForeignKey("evaluation_runs.id"), index=True)
+    case_id: Mapped[str | None] = mapped_column(String(80))
+    repeat: Mapped[int | None]
+    attempt_number: Mapped[int | None]
+    refinement_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("refinement_jobs.id"), index=True
+    )
+    purpose: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(16))
+    model_id: Mapped[str | None] = mapped_column(String(180))
+    endpoint_id: Mapped[str | None] = mapped_column(String(80))
+    pricing: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    basis: Mapped[str] = mapped_column(String(16))
+    max_input_tokens: Mapped[int | None]
+    max_output_tokens: Mapped[int | None]
+    reserved_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    actual_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    status: Mapped[str] = mapped_column(String(16))
+    unsettled_reason: Mapped[str | None] = mapped_column(String(60))
+    provider_request_id: Mapped[str | None] = mapped_column(String(200))
+    worker_id: Mapped[str | None] = mapped_column(String(120))
+    lease_token: Mapped[UUID | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revision: Mapped[int] = mapped_column(default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ProviderCallReconciliation(Base):
+    """An append-only correction of a call's recorded charge by an administrator."""
+
+    __tablename__ = "provider_call_reconciliations"
+    __table_args__ = (
+        CheckConstraint("actual_cost_usd >= 0", name="ck_reconciliations_nonnegative"),
+        CheckConstraint(one_of("previous_status", CALL_STATUSES), name="ck_reconciliations_status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    provider_call_id: Mapped[UUID] = mapped_column(ForeignKey("provider_calls.id"), index=True)
+    organization_id: Mapped[UUID] = mapped_column(ForeignKey("organizations.id"))
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    previous_status: Mapped[str] = mapped_column(String(16))
+    previous_actual_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    reserved_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    actual_cost_usd: Mapped[Decimal] = mapped_column(Numeric)
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    evidence: Mapped[str] = mapped_column(Text)
+    credential_id: Mapped[str] = mapped_column(String(80))
+    request_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

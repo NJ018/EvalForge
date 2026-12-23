@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from backend.app.accounting.ledger import expire_calls
 from backend.app.core.config import Settings
 from backend.app.core.logging import configure_logging
 from backend.app.core.operations import DISPATCH_INTERVAL, HEARTBEAT_LIFETIME, SERVICE_HEARTBEAT
@@ -57,6 +58,9 @@ async def apply_retention(settings: Settings) -> int:
     engine = create_async_engine(settings.database_url.get_secret_value(), pool_pre_ping=True)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            # Close ledger rows whose owner stopped without settling, such as a stopped API call.
+            if expired := await expire_calls(session):
+                logger.warning("provider_call.leases_expired", extra={"count": expired})
             return await maintain_retention(session, settings.audit_retention_days)
     finally:
         await engine.dispose()

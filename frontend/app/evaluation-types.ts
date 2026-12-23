@@ -1,3 +1,5 @@
+import type { RunCosts } from "./costs";
+
 export type HttpTargetOptions = {
   endpoint_id: string;
   messages_field: string;
@@ -175,15 +177,12 @@ export type RunDetail = Run & {
     planned_case_pass_rate: number;
     blocked_critical_case_ids: string[];
   };
-  metrics: {
+  metrics: RunCosts & {
     duration_seconds: number | null;
     target_latency_ms_average: number | null;
-    external_calls: number;
     input_tokens: number | null;
     output_tokens: number | null;
     estimated_cost_usd: string | null;
-    known_cost_usd: string | null;
-    unknown_cost_calls: number;
   };
 };
 

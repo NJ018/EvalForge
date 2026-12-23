@@ -44,9 +44,13 @@ def model_gateway(
         return MockModelGateway()
     entry, key = configured_model(settings, organization_id, model_id)
     if key is None:
-        raise GatewayError("model_unavailable", "The requested model is no longer configured.")
+        raise GatewayError(
+            "model_unavailable", "The requested model is no longer configured.", sent=False
+        )
     if structured_output and not entry.supports_structured_output:
         raise GatewayError(
-            "model_capability_unavailable", "The model cannot return structured grades."
+            "model_capability_unavailable",
+            "The model cannot return structured grades.",
+            sent=False,
         )
     return LiteLLMGateway(key)

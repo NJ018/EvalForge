@@ -126,3 +126,4 @@ See [README section 7](README.md#7-ai-agent-architecture) for each role’s inpu
 Fixes made after the phase deliverables are listed in the [changelog](CHANGELOG.md).
 
 - [x] Return a budget error for study reservations above the per-run limit, bound trace coordinates, write report numbers in fixed notation, classify whitespace-only references as missing, configure the drafting and optimizer timeout, and prevent duplicate targets and datasets in the project form.
+- [x] Record every potentially billable provider call in a durable ledger, reserve its maximum cost before dispatch, fence stale workers with lease tokens, and let administrators reconcile charges with audited evidence.

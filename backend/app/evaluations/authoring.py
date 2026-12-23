@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
+from backend.app.accounting.ledger import send
 from backend.app.core.config import Settings
 from backend.app.core.errors import ApiError
 from backend.app.evaluations.schemas import (
@@ -127,7 +128,8 @@ async def model_draft[Draft: StrictModel](
             "Remove credential-like values before requesting model review.",
         )
     try:
-        response = await model_gateway(settings, org, model, structured_output=True).generate(
+        response = await send(
+            model_gateway(settings, org, model, structured_output=True),
             ModelRequest(
                 model_id=model,
                 response_format=schema,
@@ -137,7 +139,7 @@ async def model_draft[Draft: StrictModel](
                     Message(role="system", content=INSTRUCTIONS + instruction),
                     Message(role="user", content=data),
                 ],
-            )
+            ),
         )
         return schema.model_validate_json(response.text or "")
     except ValidationError:

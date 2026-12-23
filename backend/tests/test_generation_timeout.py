@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Iterator
 from time import perf_counter
 from types import SimpleNamespace
 from typing import Any
@@ -8,6 +9,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from backend.app.accounting.ledger import unmetered_calls_for_tests
 from backend.app.core.config import MAX_GENERATION_TIMEOUT_SECONDS, ModelPricing, Settings
 from backend.app.core.errors import ApiError
 from backend.app.evaluations import authoring
@@ -20,6 +22,16 @@ from backend.app.refinement.worker import LEASE
 
 ORG = uuid4()
 MODEL = "openai/generation-fixture"
+
+
+@pytest.fixture(autouse=True)
+def unmetered() -> Iterator[None]:
+    # These tests check how requests are built and timed against fake providers, with no
+    # ledger. Production calls without a meter are refused.
+    with unmetered_calls_for_tests():
+        yield
+
+
 CASE = {
     "id": "arithmetic",
     "title": "Arithmetic",
