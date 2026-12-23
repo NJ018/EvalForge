@@ -374,12 +374,26 @@ class ReleaseResult(BaseModel):
 class RunMetrics(BaseModel):
     duration_seconds: float | None = None
     target_latency_ms_average: float | None = None
+    # Calls that may have reached a provider. Calls released before dispatch are excluded.
     external_calls: int
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # Set only when every call has a recorded actual charge.
     estimated_cost_usd: Decimal | None = None
     known_cost_usd: Decimal | None = None
     unknown_cost_calls: int
+    # Each call is in one group: known, reserved (in flight), unsettled (held at its reserved
+    # maximum), or unknown. The groups never overlap, so they can be added.
+    known_cost_calls: int = 0
+    reserved_cost_usd: Decimal = Decimal(0)
+    reserved_calls: int = 0
+    unsettled_cost_usd: Decimal = Decimal(0)
+    unsettled_cost_calls: int = 0
+    exceeded_reservation_calls: int = 0
+    exceeded_reservation_usd: Decimal = Decimal(0)
+    cost_limit_usd: Decimal | None = None
+    # The cost limit minus known, reserved, and unsettled charges. None while any cost is unknown.
+    available_budget_usd: Decimal | None = None
 
 
 class ComparisonCase(BaseModel):

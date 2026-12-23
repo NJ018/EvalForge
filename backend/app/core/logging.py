@@ -21,6 +21,14 @@ class JsonFormatter(logging.Formatter):
             "error_type",
             "run_id",
             "job_id",
+            # Provider-call ledger events.
+            "call_id",
+            "basis",
+            "count",
+            "observed_cost_usd",
+            "input_tokens",
+            "output_tokens",
+            "error_code",
         ):
             if key in record.__dict__:
                 event[key] = record.__dict__[key]

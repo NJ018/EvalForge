@@ -1,11 +1,12 @@
 import json
-from decimal import Decimal
 from time import perf_counter
 from typing import Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 
+from backend.app.accounting.ledger import metrics_totals, send
+from backend.app.accounting.schemas import CostTotals
 from backend.app.core.config import ModelPricing, Settings
 from backend.app.db.models import CalibrationSuite, RefinementJob
 from backend.app.evaluations.grading import grade_with_judge
@@ -24,6 +25,7 @@ from backend.app.refinement.schemas import (
     PairOrder,
     PointLabel,
     PriceLimit,
+    SpendRead,
 )
 
 LABELS = TypeAdapter(list[CalibrationLabel])
@@ -51,9 +53,8 @@ async def paired_order(
     started = perf_counter()
     response = None
     try:
-        response = await model_gateway(
-            settings, org, config.judge.model_id, structured_output=True
-        ).generate(
+        response = await send(
+            model_gateway(settings, org, config.judge.model_id, structured_output=True),
             ModelRequest(
                 model_id=config.judge.model_id,
                 response_format=PairJudgment,
@@ -75,7 +76,7 @@ async def paired_order(
                         ),
                     ),
                 ],
-            )
+            ),
         )
         judged = PairJudgment.model_validate_json(response.text or "")
     except ValidationError:
@@ -241,17 +242,18 @@ def measure(
     )
 
 
-def observed_cost(result: CalibrationObservation) -> Decimal | None:
-    metrics = [order.metrics for order in result.orders] if result.orders else [result.metrics]
-    total = Decimal(0)
-    for item in metrics:
-        if item is None or item.estimated_cost_usd is None:
-            return None
-        total += item.estimated_cost_usd
-    return total
+def observation_totals(observations: list[CalibrationObservation]) -> CostTotals:
+    """Charge judge calls of a job that ran before the provider-call ledger."""
+    totals = CostTotals()
+    for item in observations:
+        for metrics in [order.metrics for order in item.orders] if item.orders else [item.metrics]:
+            totals += metrics_totals(metrics)
+    return totals
 
 
-def calibration_read(suite: CalibrationSuite, job: RefinementJob) -> CalibrationRead:
+def calibration_read(
+    suite: CalibrationSuite, job: RefinementJob, spend: SpendRead | None = None
+) -> CalibrationRead:
     manifest = CalibrationManifest.model_validate(job.manifest)
     observations = [CalibrationObservation.model_validate(item) for item in job.results]
     return CalibrationRead(
@@ -265,4 +267,5 @@ def calibration_read(suite: CalibrationSuite, job: RefinementJob) -> Calibration
         observations=observations,
         agreement=measure(LABELS.validate_python(suite.examples), observations),
         error=job.error,
+        spend=spend,
     )

@@ -4,6 +4,8 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from sqlalchemy import func, select
 
+from backend.app.accounting import ledger
+from backend.app.accounting.schemas import CostTotals
 from backend.app.api.evaluations import (
     ScopedProject,
     add_target_revision,
@@ -24,6 +26,7 @@ from backend.app.db.models import (
     OptimizationStudy,
     Project,
     PromptCandidate,
+    ProviderCall,
     RefinementJob,
     Target,
     TargetRevision,
@@ -37,19 +40,21 @@ from backend.app.evaluations.schemas import (
     TargetSnapshot,
 )
 from backend.app.refinement.budget import price_limit, require_budget, reserve_call, reserve_run
-from backend.app.refinement.calibration import calibration_read
+from backend.app.refinement.calibration import calibration_read, observation_totals
 from backend.app.refinement.generation import OPTIMIZER_OUTPUT_TOKENS
 from backend.app.refinement.schemas import (
     ApprovalRecord,
     ApprovalRequest,
     CalibrationCreate,
     CalibrationManifest,
+    CalibrationObservation,
     CalibrationRead,
     FrozenStudy,
     RoundCreate,
     RoundManifest,
     SelectionRecord,
     SelectionRequest,
+    SpendRead,
     StudyCreate,
     StudyRead,
     StudySummary,
@@ -60,10 +65,11 @@ from backend.app.refinement.studies import (
     comparison,
     held_out_index,
     require_reservation,
-    spend_state,
+    spend_read,
     study_candidates,
     study_jobs,
     study_read,
+    study_spend,
     summary,
     trial_manifest,
     validate_idle,
@@ -108,6 +114,16 @@ async def get_suite(session: Session, project_id: UUID, suite_id: UUID) -> Calib
     return suite
 
 
+async def calibration_spend(session: Session, job: RefinementJob) -> SpendRead:
+    manifest = CalibrationManifest.model_validate(job.manifest)
+    totals = await ledger.scope_totals(session, ProviderCall.refinement_job_id == job.id)
+    if job.lease_token is None:
+        # Jobs that ran before the provider-call ledger keep the costs their results recorded.
+        observations = [CalibrationObservation.model_validate(item) for item in job.results]
+        totals += observation_totals(observations)
+    return spend_read(manifest.max_cost_usd, totals)
+
+
 @router.get("/calibration/{suite_id}/jobs")
 async def list_calibrations(
     suite_id: UUID,
@@ -121,7 +137,7 @@ async def list_calibrations(
         .order_by(RefinementJob.created_at.desc())
         .limit(20)
     )
-    return [calibration_read(suite, job) for job in jobs]
+    return [calibration_read(suite, job, await calibration_spend(session, job)) for job in jobs]
 
 
 @router.get("/calibration/{suite_id}/jobs/{job_id}")
@@ -140,7 +156,7 @@ async def get_calibration(
     )
     if job is None:
         raise ApiError(404, "calibration_job_not_found", "Calibration job not found.")
-    return calibration_read(suite, job)
+    return calibration_read(suite, job, await calibration_spend(session, job))
 
 
 @router.post("/calibration/{suite_id}/jobs", status_code=202)
@@ -164,7 +180,7 @@ async def start_calibration(
     await session.flush()
     audit_event(session, "calibration.queued", project.id, job.id)
     await session.commit()
-    return calibration_read(suite, job)
+    return calibration_read(suite, job, spend_read(manifest.max_cost_usd, CostTotals()))
 
 
 def input_signature(raw: object) -> tuple[tuple[str, str], ...]:
@@ -310,7 +326,7 @@ async def create_study(
     await session.flush()
     audit_event(session, "optimization.created", project.id, study.id)
     await session.commit()
-    return study_read(study, manifest, [], [], {})
+    return study_read(study, manifest, [], [], {}, await study_spend(session, study))
 
 
 async def get_study(
@@ -361,6 +377,7 @@ async def view_study(session: Session, study: OptimizationStudy) -> StudyRead:
         await study_jobs(session, study.id),
         candidates,
         await trial_runs(session, study, candidates, include_held_out=True),
+        await study_spend(session, study),
     )
 
 
@@ -387,7 +404,7 @@ async def start_round(
     jobs = await study_jobs(session, study.id)
     candidates = await study_candidates(session, study.id)
     trials = await trial_runs(session, study, candidates)
-    spend = spend_state(config, jobs, list(trials.values()))
+    spend = await study_spend(session, study)
     validate_idle(jobs, list(trials.values()), spend)
     if len(jobs) >= config.max_rounds or len(candidates) + payload.count > config.max_candidates:
         raise ApiError(
@@ -434,7 +451,7 @@ async def evaluate_candidate(
     config = FrozenStudy.model_validate(study.options)
     jobs = await study_jobs(session, study.id)
     trials = await trial_runs(session, study, candidates)
-    spend = spend_state(config, jobs, list(trials.values()))
+    spend = await study_spend(session, study)
     validate_idle(jobs, list(trials.values()), spend)
     baseline = await baseline_manifest(session, study)
     dataset = await session.get_one(DatasetVersion, baseline.dataset.version_id)
@@ -468,10 +485,9 @@ async def select_candidate(
     require_unselected(study)
     candidates = await study_candidates(session, study.id)
     candidate = require_candidate(candidates, payload.candidate_id)
-    config = FrozenStudy.model_validate(study.options)
     jobs = await study_jobs(session, study.id)
     trials = await trial_runs(session, study, candidates)
-    validate_idle(jobs, list(trials.values()), spend_state(config, jobs, list(trials.values())))
+    validate_idle(jobs, list(trials.values()), await study_spend(session, study))
     evaluated = trials.get(candidate.development_run_id) if candidate.development_run_id else None
     if (
         evaluated is None
@@ -514,7 +530,7 @@ async def evaluate_held_out(study_id: UUID, project: ScopedProject, session: Ses
     config = FrozenStudy.model_validate(study.options)
     jobs = await study_jobs(session, study.id)
     trials = await trial_runs(session, study, candidates)
-    spend = spend_state(config, jobs, list(trials.values()))
+    spend = await study_spend(session, study)
     validate_idle(jobs, list(trials.values()), spend)
 
     # Serialize held-out queues even when they refer to different versions of the same inputs.
@@ -582,7 +598,10 @@ async def approve_candidate(
             "passing_holdout_required",
             "Approval requires a completed held-out comparison and a passing candidate.",
         )
-    if view.spend.cost_unavailable or view.spend.known_cost_usd > view.max_cost_usd:
+    committed = (
+        view.spend.known_cost_usd + view.spend.reserved_cost_usd + view.spend.unsettled_cost_usd
+    )
+    if view.spend.cost_unavailable or committed > view.max_cost_usd:
         raise ApiError(
             409,
             "study_budget_unverified",

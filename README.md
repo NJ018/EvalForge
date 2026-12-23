@@ -793,6 +793,34 @@ Execution state is separate from evaluation verdict. A `completed` run may legit
 
 Estimate total model, grader, dataset generation, and optional analysis costs before a run. Reserve budget for planned in-flight calls, enforce concurrency and token limits, and reconcile reservations with observed usage. When a run exceeds its allowed budget, stop scheduling new work and mark remaining cases accordingly. Cost caps are best-effort unless the underlying provider guarantees exact pre-execution billing; already dispatched requests can still incur charges.
 
+### 13.6 Provider-call ledger
+
+Every call that can incur a provider charge gets a row in `provider_calls` before the request leaves the process. This covers target and judge calls in runs, calibration judge calls, optimizer calls, and model-assisted drafts. HTTP target calls are recorded without a price. A row holds the operation key, project, run or study, attempt, model, provider, pricing snapshot, reserved and actual cost, provider request ID when the provider returns one, timestamps, and the owning worker and lease. The ledger never stores credentials.
+
+| From | To | When |
+| --- | --- | --- |
+| `reserved` | `dispatched` | The worker commits this state before it sends the request. |
+| `reserved` | `released` | The budget refused the call, or the worker stopped before sending it. |
+| `dispatched` | `settled` | The response reported usage, or the configured price is zero. |
+| `dispatched` | `unsettled` | The call failed, timed out, was interrupted, or reported no usage. |
+| `dispatched` | `released` | Only when the client proves nothing was sent, such as a model that is no longer configured. |
+| `unsettled` | `settled` | The worker that sent the call records its response after recovery took over the run. |
+| `settled`, `unsettled`, `reconciled` | `reconciled` | An administrator records the charge from provider evidence. |
+
+Budgets count each row once. Settled and reconciled rows count their actual cost without rounding. Reserved and dispatched rows count their reservation. An unsettled row counts its reservation when the reservation is a true upper bound, which is the case for a zero price or a context-window bound. Otherwise its cost is unknown. Released rows count nothing. Totals combine ledger rows with the metrics of calls recorded before the ledger, and a call with a ledger row is never counted from its older metrics as well.
+
+A reservation is the input price times the input bound plus the output price times the requested output limit, calculated with decimals. Calibration, optimizer, draft, and study-trial calls use the registered context window as the input bound. Other run calls use an estimate from the request: one token per UTF-8 byte plus 32 tokens per message, and 1,024 tokens plus the schema size for structured output. An estimate is not a guarantee. A call charged above its reservation keeps its full charge, and reports count it separately.
+
+A reservation is treated as a true maximum only when the model has a registry price and a registered context window: the provider rejects a prompt larger than the window, and the gateway sends the output limit as `max_completion_tokens`. Request estimates, unpriced models, and HTTP targets are never treated as maximums, so their unsettled calls count as unknown. Even a context-window bound assumes that the provider bills at no more than the registered rates. Long-context price tiers, cache writes, tool or search fees, a misconfigured context window, and reasoning or thinking tokens billed beyond the output limit can all make the real charge higher. A settled charge is EvalForge's calculation from the usage the provider reported and the pricing snapshot, not the provider's invoice. When the invoice differs, reconcile the call. Draft calls are recorded and reserved, but no budget covers them; the draft quota limits them.
+
+A run, calibration job, or study admits a call only when none of its charges is unknown and committed spending plus the new reservation stays within the limit. Committed spending is the known cost plus active reservations plus unsettled calls held at their reserved maximum. A fully committed run admits no further call, even one with a zero price. The check and the reservation share a transaction that holds a row lock on the run, job, or study, so two workers cannot spend the same remaining budget.
+
+A study's budget covers its optimizer rounds and its trial runs. An optimizer call checks the study total under a lock on the study row. A trial run receives an allocation from the remaining study budget when it is queued, under the same lock, and its calls are then checked against that allocation under a lock on the run. The API queues only one round, one development trial, or one held-out pair per study at a time, so allocations never overlap each other or a live optimizer reservation. Trial-run rows carry the study ID, so study totals count every call once. Locks are always taken on the run, job, or study first and on ledger rows second. Reconciliation and lease expiry lock a ledger row and never wait for its owner afterwards, so the two orders cannot deadlock.
+
+Runs and refinement jobs carry a lease token. A worker writes results and settles its calls in the same transaction, and only while its token is current. When a lease expires, the next worker releases reserved rows, marks dispatched rows unsettled, and records the interrupted attempt as `worker_interrupted`. The previous worker can no longer write results, but it can still settle its own call if the response arrives later, so the actual charge is kept. A retry gets a new row and reservation, and runs only when the frozen policy allows another attempt and the budget admits it. Model providers offer EvalForge no idempotency key, so a retried model call can be billed twice and EvalForge does not claim exactly-once execution. HTTP targets keep the existing `Idempotency-Key` requirement. The retention task also recovers rows whose lease passed without an owner, such as a draft call from a stopped API process.
+
+Every change of state or charge increments a row's `revision`. A reconciliation must name the revision it reviewed, so it cannot overwrite a charge that settled after the administrator read the call. A late response never overwrites a reconciliation. The worker logs `provider_call.outcome_after_reconciliation` with the call ID and the usage and charge it observed, and the reconciled charge stands.
+
 ## 14. Grading and scoring
 
 ### 14.1 Grader types
@@ -1551,6 +1579,17 @@ Apply migrations through `0007_refinement` and run the API and evaluation worker
 
 Live models used for calibration or optimization require `max_context_tokens` and `pricing` in `MODEL_REGISTRY`, including pricing for the baseline target and any configured judge. EvalForge reserves estimated cost using the declared context bound and requested output limit before queuing work. Study runs also reserve for the frozen attempt and repeat policy. An estimate above the remaining study budget returns `422` with `refinement_budget_insufficient`. Unknown usage blocks further spending in that study. `GENERATION_TIMEOUT_SECONDS` also limits each optimizer call.
 
+### 22.14 Review provider costs and reconcile charges
+
+Apply migration `0009_provider_calls`. Run details, Markdown reports, the study panel, and calibration results list known actual cost, active reservations, unsettled calls held at their reserved maximum, calls with unknown cost, calls charged above their reservation, and the available budget as separate figures. Amounts show every recorded digit.
+
+- `GET /api/v1/projects/{project_id}/provider-calls` lists the project's ledger rows, newest first. Filter with `run_id`, `study_id`, `job_id`, `status`, and `limit` (1 to 500, default 100).
+- `GET /api/v1/projects/{project_id}/provider-calls/{call_id}` returns one row and its reconciliation history.
+- `POST /api/v1/projects/{project_id}/provider-calls/{call_id}/reconciliations` records the charge of a settled, unsettled, or reconciled call. Send the row's current `revision`, `actual_cost_usd` (up to 12 decimal places), `evidence`, and optionally `input_tokens` and `output_tokens`.
+- `POST /api/v1/projects/{project_id}/provider-calls/legacy-reconciliations` records the charge of a call made before the ledger whose cost is unknown. Identify a target or judge call with `run_id`, `case_id`, `repeat`, and `attempt_number`, or an optimizer call with `refinement_job_id`. The run must have finished.
+
+Both reconciliation endpoints require an organization administrator. Each reconciliation appends a record with the previous status and cost, the reservation, the new cost, the evidence, the credential ID, and the request ID, and writes an audit event. Earlier records stay readable after a correction. The revision changes whenever the call is dispatched, settled, recovered, or reconciled, so a reconciliation prepared before a late settlement returns `409 reconciliation_conflict`. Reserved, dispatched, and released calls return `409 call_not_reconcilable`. Requests for another project's calls return `404`. Migration `0009_provider_calls` backfills nothing, so a historical call's cost stays as its attempt or job recorded it until an administrator reconciles it.
+
 ## 23. Security and privacy
 
 Security is a primary design constraint because EvalForge can process confidential prompts, customer data, traces, provider credentials, and adversarial inputs.
@@ -1730,7 +1769,7 @@ flowchart TB
 
 Deploy the API and workers independently so traffic and evaluation workload can scale separately. Use managed database backups, tested restoration procedures, health checks, controlled migrations, TLS, secrets management, and explicit operational alerts. Begin with a single region and limited tenants before introducing multi-region or high-availability complexity.
 
-Apply migration `0008_operations` for Phase 5. The private staging scope, named credential setup, supported limits, monitoring endpoints, and disaster-recovery drill are documented in the [operations guide](OPERATIONS.md).
+Apply migration `0008_operations` for Phase 5 and `0009_provider_calls` for the provider-call ledger. The private staging scope, named credential setup, supported limits, monitoring endpoints, and disaster-recovery drill are documented in the [operations guide](OPERATIONS.md).
 
 ### 26.3 Later production expansion
 

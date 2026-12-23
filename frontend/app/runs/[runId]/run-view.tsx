@@ -2,18 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { AccessForm, useAccess } from "../../access";
 import { errorMessage, post, request, saveDownload } from "../../api";
+import { costRows, usd } from "../../costs";
 import { isRunPending } from "../../evaluation-types";
 import type { Attempt, CaseResult, Catalog, Run, RunComparison, RunDetail } from "../../evaluation-types";
 import ReviewPanel from "./case-review";
 import EvidenceExplorer, { traceAnchor } from "./evidence-explorer";
 import ReportPanel from "./run-report";
-
-function dollars(value: string | null | undefined) {
-  return value == null ? "Unavailable" : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
-}
 
 function percent(value: number) {
   return `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
@@ -29,7 +26,7 @@ function AttemptTrace({ attempt }: { attempt: Attempt }) {
         {attempt.trace_id && <> · Trace <code>{attempt.trace_id}</code></>}
       </p>
       <p className="form-note">
-        Input tokens {attempt.metrics?.input_tokens ?? "unavailable"} · Output tokens {attempt.metrics?.output_tokens ?? "unavailable"} · Estimated cost {dollars(attempt.metrics?.estimated_cost_usd)}
+        Input tokens {attempt.metrics?.input_tokens ?? "unavailable"} · Output tokens {attempt.metrics?.output_tokens ?? "unavailable"} · Estimated cost {usd(attempt.metrics?.estimated_cost_usd)}
       </p>
       {attempt.reported_model_id && <p>Reported model {attempt.reported_model_id}</p>}
       {attempt.judge_started_at && <p className="form-note">Judge started {new Date(attempt.judge_started_at).toLocaleString()}</p>}
@@ -37,7 +34,7 @@ function AttemptTrace({ attempt }: { attempt: Attempt }) {
       {attempt.error && <p>{attempt.error.message}</p>}
       {attempt.grades?.map((grade) => <p key={grade.grader_version_id}>
         <strong>{grade.grader_version_id}</strong> · {grade.score == null ? grade.status.replaceAll("_", " ") : percent(grade.score)} · {grade.reason}
-        {grade.metrics && <> · {grade.metrics.latency_ms == null ? "Latency unavailable" : `${grade.metrics.latency_ms} ms`} · Estimated cost {dollars(grade.metrics.estimated_cost_usd)}</>}
+        {grade.metrics && <> · {grade.metrics.latency_ms == null ? "Latency unavailable" : `${grade.metrics.latency_ms} ms`} · Estimated cost {usd(grade.metrics.estimated_cost_usd)}</>}
       </p>)}
     </li>
   );
@@ -335,8 +332,8 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
               <dt>Run duration</dt><dd>{run.metrics.duration_seconds == null ? "Unavailable" : `${run.metrics.duration_seconds.toFixed(1)} s`}</dd>
               <dt>Average measured target latency</dt><dd>{run.metrics.target_latency_ms_average == null ? "Unavailable" : `${run.metrics.target_latency_ms_average.toFixed(1)} ms`}</dd>
               <dt>Reported tokens</dt><dd>{run.metrics.input_tokens ?? "Unavailable"} input · {run.metrics.output_tokens ?? "Unavailable"} output</dd>
-              <dt>Estimated total cost</dt><dd>{dollars(run.metrics.estimated_cost_usd)}</dd>
-              {run.metrics.unknown_cost_calls > 0 && <><dt>Calls with unknown cost</dt><dd>{run.metrics.unknown_cost_calls} of {run.metrics.external_calls} · Known subtotal {dollars(run.metrics.known_cost_usd)}</dd></>}
+              <dt>Estimated total cost</dt><dd>{usd(run.metrics.estimated_cost_usd)}</dd>
+              {costRows(run.metrics).map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}
             </dl>
           </details>
           <details>
@@ -360,7 +357,7 @@ function RunResults({ token, runId }: { token: string; runId: string }) {
               </>}
               <dt>Execution policy</dt>
               <dd>{target.http ? `${target.http.timeout_seconds}s HTTP timeout` : `${execution.timeout_seconds}s model timeout`} · Up to {execution.max_attempts} attempts · {execution.repeats_per_case} repeats per case</dd>
-              <dt>Budget</dt><dd>{run.manifest.budget.max_duration_seconds ? `${run.manifest.budget.max_duration_seconds}s` : "No time limit"} · {run.manifest.budget.max_cost_usd ? dollars(run.manifest.budget.max_cost_usd) : "No cost limit"}</dd>
+              <dt>Budget</dt><dd>{run.manifest.budget.max_duration_seconds ? `${run.manifest.budget.max_duration_seconds}s` : "No time limit"} · {run.manifest.budget.max_cost_usd ? usd(run.manifest.budget.max_cost_usd) : "No cost limit"}</dd>
               <dt>Minimum pass rate</dt><dd>{percent(run.manifest.release.minimum_pass_rate)}</dd>
             </dl>
           </details>

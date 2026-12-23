@@ -16,3 +16,15 @@ Notable changes to EvalForge. Dates use UTC.
 ### Added
 
 - Frontend unit tests run with `npm --prefix frontend test` and in CI.
+- Provider-call ledger (migration `0009_provider_calls`). Every potentially billable target, judge, calibration, optimizer, and draft call is recorded and its maximum cost reserved before dispatch. The result and the actual charge commit together, settlement is idempotent, and charges above a reservation are kept in full.
+- Lease tokens on refinement jobs, so a worker whose lease expired can no longer write results. It can still record the charge of a call it already sent.
+- Administrator reconciliation of provider charges, including calls made before the ledger, with append-only records of previous values, evidence, credential ID, and request ID. A call's `revision` changes with every settlement, recovery, or reconciliation, so a reconciliation cannot overwrite a charge that settled after it was prepared, and a late response cannot overwrite a reconciliation. See `GET /api/v1/projects/{project_id}/provider-calls` and the [operations guide](OPERATIONS.md#provider-costs-and-reconciliation).
+- Run metrics, Markdown reports, the study panel, and calibration results show known cost, active reservations, unsettled calls held at their reserved maximum, unknown costs, and the available budget separately. The frontend formats amounts from the API's decimal strings without rounding.
+
+### Changed
+
+- A run with a cost limit reserves each call's estimated maximum before sending it. The limit must cover the first call's reservation, not only its expected charge. A limit that the previous rules accepted can now stop a run before its first call.
+- Run metrics exclude calls released before dispatch from `external_calls`. `estimated_cost_usd` stays empty while any call is in flight, unsettled, or unknown.
+- A calibration or optimizer call that reports no usage is held at its context-bound reservation and no longer ends calibration with `calibration_cost_unavailable` when the remaining budget still covers that maximum.
+- The restore drill compares columns, constraints, and indexes as well as every row after a same-schema restore, ledger tables included. It skips the ledger tables and `refinement_jobs.lease_token` only when it compares data across the migration round trip, because the downgrade removes them, and it reports how many ledger records the backup held.
+- JSON logs include the ledger fields `call_id`, `basis`, `count`, `observed_cost_usd`, `input_tokens`, `output_tokens`, and `error_code`.

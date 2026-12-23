@@ -1,3 +1,4 @@
+import type { Spend } from "./costs";
 import type { RunDetail, RunStatus } from "./evaluation-types";
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
@@ -40,6 +41,8 @@ export type Calibration = {
     summary: string[];
   };
   error: ErrorInfo | null;
+  max_cost_usd: string;
+  spend: Spend | null;
 };
 
 export type RunScore = {
@@ -85,7 +88,7 @@ export type Study = StudySummary & {
   max_rounds: number;
   max_candidates: number;
   max_cost_usd: string;
-  spend: { known_cost_usd: string; cost_unavailable: boolean; remaining_usd: string };
+  spend: Spend;
   rounds: { id: string; status: JobStatus; error: ErrorInfo | null }[];
   candidates: PromptCandidate[];
   selection: { candidate_id: string; note: string; development: TrialComparison; selected_at: string } | null;

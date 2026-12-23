@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { download, errorMessage, request } from "../../api";
+import { amount } from "../../costs";
 import type { RunReport } from "../../evaluation-types";
 import { traceAnchor } from "./evidence-explorer";
 
@@ -93,7 +94,7 @@ export default function ReportPanel({ runId, token, baseline, refresh }: Props) 
           <div><dt>New critical failures</dt><dd>{report.comparison.new_critical_failure_ids.length}</dd></div>
           <div><dt>Pass rate change</dt><dd>{displayMetric(report.comparison.pass_rate_delta * 100, " pp")}</dd></div>
           <div><dt>Grading coverage change</dt><dd>{displayMetric(report.comparison.grading_coverage_delta == null ? null : report.comparison.grading_coverage_delta * 100, " pp")}</dd></div>
-          <div><dt>Estimated cost change</dt><dd>{displayMetric(report.comparison.cost_delta_usd, " USD")}</dd></div>
+          <div><dt>Estimated cost change</dt><dd>{report.comparison.cost_delta_usd == null ? "Unavailable" : `${amount(report.comparison.cost_delta_usd)} USD`}</dd></div>
           <div><dt>Average target latency change</dt><dd>{displayMetric(report.comparison.latency_delta_ms, " ms")}</dd></div>
         </dl>
         {report.comparison.regressed_case_ids.length > 0 && <div className="report-links">

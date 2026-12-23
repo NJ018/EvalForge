@@ -14,6 +14,8 @@ from backend.app.db.models import (
     OptimizationStudy,
     Project,
     PromptCandidate,
+    ProviderCall,
+    ProviderCallReconciliation,
     RefinementJob,
     RunCase,
     Target,
@@ -33,6 +35,11 @@ async def purge_project(session: AsyncSession, project: Project, *, expired: boo
     datasets = select(Dataset.id).where(Dataset.project_id == project.id)
     # Reviews and traces cascade from case and attempt deletion respectively.
     for statement in (
+        # Ledger rows reference runs, attempts, jobs, and studies, so they go first.
+        delete(ProviderCallReconciliation).where(
+            ProviderCallReconciliation.project_id == project.id
+        ),
+        delete(ProviderCall).where(ProviderCall.project_id == project.id),
         delete(PromptCandidate).where(PromptCandidate.study_id.in_(studies)),
         delete(RefinementJob).where(RefinementJob.id.in_(refinement_ids(scope))),
         delete(OptimizationStudy).where(OptimizationStudy.project_id == project.id),

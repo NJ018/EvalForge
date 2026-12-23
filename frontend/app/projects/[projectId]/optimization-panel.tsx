@@ -4,16 +4,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { errorMessage, post, request } from "../../api";
+import { spendSummary, usd } from "../../costs";
 import { isRunPending } from "../../evaluation-types";
 import type { CaseResult, Catalog, RunDetail, Target } from "../../evaluation-types";
 import type { RunScore, Study, StudySummary, TrialComparison } from "../../refinement-types";
 
 function percentage(value: number) {
   return `${(value * 100).toFixed(1)}%`;
-}
-
-function cost(value: string | null) {
-  return value === null ? "Unavailable" : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`;
 }
 
 function isActive(study: Study) {
@@ -29,7 +26,7 @@ function Score({ name, result }: { name: string; result: RunScore }) {
       {result.status.replaceAll("_", " ")} · Gate {result.verdict} · {percentage(result.pass_rate)} passed · {result.fully_graded_repeats}/{result.planned_repeats} graded
     </p>
     <p className="form-note">
-      Estimated cost {cost(result.metrics.estimated_cost_usd)} · Mean target latency {result.metrics.target_latency_ms_average == null ? "Unavailable" : `${result.metrics.target_latency_ms_average.toFixed(1)} ms`}
+      Estimated cost {usd(result.metrics.estimated_cost_usd)} · Mean target latency {result.metrics.target_latency_ms_average == null ? "Unavailable" : `${result.metrics.target_latency_ms_average.toFixed(1)} ms`}
     </p>
   </div>;
 }
@@ -227,8 +224,7 @@ export default function OptimizationPanel({ projectPath, token, models, catalog,
       {study && <>
         <p className="form-note">
           {study.rounds.length} of {study.max_rounds} rounds · {study.candidates.length} of {study.max_candidates} candidates ·
-          {" "}{cost(study.spend.known_cost_usd)} known cost of {cost(study.max_cost_usd)}
-          {study.spend.cost_unavailable && " · Some call costs are unavailable"}
+          {" "}{spendSummary(study.spend, study.max_cost_usd)}
         </p>
         {study.constraints.length > 0 && <details>
           <summary>Fixed target constraints</summary>

@@ -55,11 +55,15 @@ class LiteLLMGateway:
     async def generate(self, request: ModelRequest) -> ModelResponse:
         provider = request.model_id.partition("/")[0]
         if provider not in PROVIDER_ENDPOINTS:
-            raise GatewayError("model_unavailable", "The requested model provider is unavailable.")
+            raise GatewayError(
+                "model_unavailable", "The requested model provider is unavailable.", sent=False
+            )
         try:
             sdk = import_module("litellm")
         except ImportError:
-            raise GatewayError("sdk_unavailable", "The LiteLLM SDK could not be loaded.") from None
+            raise GatewayError(
+                "sdk_unavailable", "The LiteLLM SDK could not be loaded.", sent=False
+            ) from None
 
         parameters: dict[str, Any] = {"no-log": True}
         if request.response_format is not None:
@@ -110,9 +114,13 @@ class LiteLLMGateway:
                         "invalid_model_response", "The model returned invalid text."
                     ) from None
         usage = getattr(response, "usage", None)
+        request_id = getattr(response, "id", None)
         return ModelResponse(
             model_id=model_id,
             text=text,
             input_tokens=reported_tokens(getattr(usage, "prompt_tokens", None)),
             output_tokens=reported_tokens(getattr(usage, "completion_tokens", None)),
+            request_id=request_id
+            if isinstance(request_id, str) and 0 < len(request_id) <= 200 and "\0" not in request_id
+            else None,
         )

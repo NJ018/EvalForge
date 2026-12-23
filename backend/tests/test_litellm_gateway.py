@@ -86,3 +86,36 @@ def test_gateway_sanitizes_provider_errors(monkeypatch: pytest.MonkeyPatch) -> N
         asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
     assert exc.value.code == "provider_error"
     assert "sensitive request data" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [("chatcmpl-fixture", "chatcmpl-fixture"), ("", None), ("x" * 201, None), (42, None)],
+)
+def test_gateway_keeps_a_valid_provider_request_identifier(
+    monkeypatch: pytest.MonkeyPatch, identifier: object, expected: str | None
+) -> None:
+    async def completion(**_: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=identifier,
+            model="reported-snapshot",
+            choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+        )
+
+    monkeypatch.setattr(
+        "backend.app.gateway.litellm.import_module",
+        lambda _: SimpleNamespace(acompletion=completion, Timeout=TimeoutError),
+    )
+    request = ModelRequest(
+        model_id="openai/requested", messages=[Message(role="user", content="Hi")]
+    )
+    result = asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
+    assert result.request_id == expected
+
+
+def test_unconfigured_provider_errors_report_that_nothing_was_sent() -> None:
+    request = ModelRequest(model_id="unknown/model", messages=[Message(role="user", content="Hi")])
+    with pytest.raises(GatewayError) as exc:
+        asyncio.run(LiteLLMGateway(SecretStr("fixture-key")).generate(request))
+    assert exc.value.sent is False

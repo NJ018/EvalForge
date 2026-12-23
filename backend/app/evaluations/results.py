@@ -1,11 +1,12 @@
-from collections.abc import Iterable
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from backend.app.accounting.ledger import call_key, legacy_attempt_totals, rows_totals
+from backend.app.db.models import ProviderCall
 from backend.app.evaluations.evidence import final_attempts, required_output_graders, trace_covered
 from backend.app.evaluations.schemas import (
     TERMINAL_RUNS,
-    CallMetrics,
     CaseRead,
     ComparisonCase,
     ReleaseResult,
@@ -58,47 +59,46 @@ def release_result(run: RunRead, cases: list[CaseRead]) -> ReleaseResult:
     return result
 
 
-def sum_tokens(values: Iterable[int | None]) -> int | None:
-    total = 0
-    for value in values:
-        if value is None:
-            return None
-        total += value
-    return total
-
-
-def run_metrics(run: RunRead, cases: list[CaseRead]) -> RunMetrics:
-    calls: list[CallMetrics] = []
-    latencies = []
+def run_metrics(
+    run: RunRead, cases: list[CaseRead], calls: Sequence[ProviderCall] = ()
+) -> RunMetrics:
+    """Summarize a run's charges from its ledger rows and from metrics of pre-ledger calls."""
+    latencies = [
+        attempt.metrics.latency_ms
+        for case in cases
+        for attempt in case.attempts
+        if attempt.metrics is not None and attempt.metrics.latency_ms is not None
+    ]
+    covered = {call_key(row) for row in calls}
+    totals = rows_totals(calls)
     for case in cases:
-        for attempt in case.attempts:
-            target = attempt.metrics or CallMetrics()
-            calls.append(target)
-            if target.latency_ms is not None:
-                latencies.append(target.latency_ms)
-            for grade in attempt.grades or []:
-                if grade.metrics is not None:
-                    calls.append(grade.metrics)
-                elif grade.requested_model_id is not None and attempt.judge_started_at is None:
-                    # Historic judged attempts predate persisted metrics.
-                    calls.append(CallMetrics())
-            if attempt.judge_started_at is not None and attempt.grades is None:
-                calls.append(CallMetrics())
-    known = [call.estimated_cost_usd for call in calls if call.estimated_cost_usd is not None]
-    known_cost = sum(known, Decimal(0)) if known else None
-    unknown = len(calls) - len(known)
+        # Calls recorded before the ledger existed have no row, so neither source double counts.
+        totals += legacy_attempt_totals(case.case.id, case.attempts, covered)
     duration = None
     if run.started_at is not None:
         duration = max(0, ((run.finished_at or datetime.now(UTC)) - run.started_at).total_seconds())
+    limit = run.manifest.budget.max_cost_usd
+    exact = totals.calls > 0 and totals.known_calls == totals.calls
     return RunMetrics(
         duration_seconds=duration,
         target_latency_ms_average=sum(latencies) / len(latencies) if latencies else None,
-        external_calls=len(calls),
-        input_tokens=sum_tokens(call.input_tokens for call in calls) if calls else None,
-        output_tokens=sum_tokens(call.output_tokens for call in calls) if calls else None,
-        estimated_cost_usd=None if unknown else known_cost,
-        known_cost_usd=known_cost,
-        unknown_cost_calls=unknown,
+        external_calls=totals.calls,
+        input_tokens=totals.input_tokens if totals.calls else None,
+        output_tokens=totals.output_tokens if totals.calls else None,
+        estimated_cost_usd=totals.known_usd if exact else None,
+        known_cost_usd=totals.known_usd if totals.known_calls else None,
+        unknown_cost_calls=totals.unknown_calls,
+        known_cost_calls=totals.known_calls,
+        reserved_cost_usd=totals.reserved_usd,
+        reserved_calls=totals.reserved_calls,
+        unsettled_cost_usd=totals.unsettled_usd,
+        unsettled_cost_calls=totals.unsettled_calls,
+        exceeded_reservation_calls=totals.exceeded_calls,
+        exceeded_reservation_usd=totals.exceeded_usd,
+        cost_limit_usd=limit,
+        available_budget_usd=max(Decimal(0), limit - totals.committed_usd)
+        if limit is not None and not totals.unknown_calls
+        else None,
     )
 
 

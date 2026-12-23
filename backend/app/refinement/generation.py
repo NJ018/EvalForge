@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from backend.app.accounting.ledger import send
 from backend.app.core.config import Settings
 from backend.app.evaluations.metrics import call_metrics
 from backend.app.evaluations.schemas import CallMetrics, ErrorInfo, TargetSnapshot
@@ -69,9 +70,8 @@ async def generate_prompts(
                     "optimizer_input_too_large",
                     "The development evidence exceeds the optimizer input limit.",
                 )
-            response = await model_gateway(
-                settings, org, config.optimizer_model_id, structured_output=True
-            ).generate(
+            response = await send(
+                model_gateway(settings, org, config.optimizer_model_id, structured_output=True),
                 ModelRequest(
                     model_id=config.optimizer_model_id,
                     response_format=CandidateBatch,
@@ -81,7 +81,7 @@ async def generate_prompts(
                         Message(role="system", content=INSTRUCTIONS),
                         Message(role="user", content=text),
                     ],
-                )
+                ),
             )
             proposals = CandidateBatch.model_validate_json(response.text or "")
 

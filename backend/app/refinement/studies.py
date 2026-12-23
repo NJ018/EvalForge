@@ -6,12 +6,15 @@ from sqlalchemy import column, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.accounting import ledger
+from backend.app.accounting.schemas import CostTotals
 from backend.app.core.errors import ApiError
 from backend.app.db.models import (
     Dataset,
     DatasetVersion,
     OptimizationStudy,
     PromptCandidate,
+    ProviderCall,
     RefinementJob,
 )
 from backend.app.evaluations.results import compare_results
@@ -69,25 +72,61 @@ def comparison(current: RunDetail, baseline: RunDetail) -> ComparisonRead:
     )
 
 
-def spend_state(config: FrozenStudy, jobs: list[RefinementJob], runs: list[RunDetail]) -> SpendRead:
-    known = Decimal(0)
-    unknown = False
-    for job in jobs:
-        if job.status in {"queued", "running"}:
-            continue
-        metrics = CallMetrics.model_validate(job.metrics) if job.metrics is not None else None
-        if metrics is None or metrics.estimated_cost_usd is None:
-            unknown = True
-        else:
-            known += metrics.estimated_cost_usd
-    for run in runs:
-        known += run.metrics.known_cost_usd or Decimal(0)
-        unknown |= run.status in TERMINAL_RUNS and run.metrics.unknown_cost_calls > 0
+def spend_read(limit: Decimal, totals: CostTotals) -> SpendRead:
     return SpendRead(
-        known_cost_usd=known,
-        cost_unavailable=unknown,
-        remaining_usd=max(Decimal(0), config.max_cost_usd - known),
+        known_cost_usd=totals.known_usd,
+        reserved_cost_usd=totals.reserved_usd,
+        unsettled_cost_usd=totals.unsettled_usd,
+        unsettled_cost_calls=totals.unsettled_calls,
+        unknown_cost_calls=totals.unknown_calls,
+        exceeded_reservation_calls=totals.exceeded_calls,
+        cost_unavailable=totals.unknown_calls > 0,
+        remaining_usd=max(Decimal(0), limit - totals.committed_usd),
     )
+
+
+async def study_legacy_totals(session: AsyncSession, study: OptimizationStudy) -> CostTotals:
+    """Charges recorded before the provider-call ledger, which its rows do not cover."""
+    reconciled = set(
+        await session.scalars(
+            select(ProviderCall.refinement_job_id).where(
+                ProviderCall.study_id == study.id, ProviderCall.refinement_job_id.is_not(None)
+            )
+        )
+    )
+    totals = CostTotals()
+    for job in await study_jobs(session, study.id):
+        # Jobs claimed with a lease token record their calls in the ledger.
+        if job.lease_token is None and job.status not in {"queued", "running"}:
+            if job.id not in reconciled:
+                metrics = CallMetrics.model_validate(job.metrics) if job.metrics else None
+                totals += ledger.metrics_totals(metrics)
+    runs = [
+        *(
+            item.development_run_id
+            for item in await study_candidates(session, study.id)
+            if item.development_run_id is not None
+        ),
+        *(
+            item
+            for item in (study.held_out_baseline_id, study.held_out_candidate_id)
+            if item is not None
+        ),
+    ]
+    for run_id in runs:
+        totals += await ledger.run_legacy_totals(session, run_id)
+    return totals
+
+
+async def study_totals(session: AsyncSession, study: OptimizationStudy) -> CostTotals:
+    # Trial-run and optimizer rows carry the study ID, so each call is counted once.
+    totals = await ledger.scope_totals(session, ProviderCall.study_id == study.id)
+    return totals + await study_legacy_totals(session, study)
+
+
+async def study_spend(session: AsyncSession, study: OptimizationStudy) -> SpendRead:
+    config = FrozenStudy.model_validate(study.options)
+    return spend_read(config.max_cost_usd, await study_totals(session, study))
 
 
 def validate_idle(jobs: list[RefinementJob], runs: list[RunDetail], spend: SpendRead) -> None:
@@ -223,6 +262,7 @@ def study_read(
     jobs: list[RefinementJob],
     candidates: list[PromptCandidate],
     runs: dict[UUID, RunDetail],
+    spend: SpendRead,
 ) -> StudyRead:
     config = FrozenStudy.model_validate(study.options)
     prior = runs.get(study.held_out_baseline_id) if study.held_out_baseline_id else None
@@ -236,7 +276,7 @@ def study_read(
         max_candidates=config.max_candidates,
         max_cost_usd=config.max_cost_usd,
         rounds=[JobRead.model_validate(job, from_attributes=True) for job in jobs],
-        spend=spend_state(config, jobs, list(runs.values())),
+        spend=spend,
         candidates=[
             CandidateRead(
                 id=item.id,
