@@ -15,7 +15,6 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from pydantic import SecretStr
 
@@ -23,9 +22,13 @@ from backend.app.evaluations.grading import Judgment
 from backend.app.gateway.base import GatewayError, Message, ModelRequest
 from backend.app.gateway.litellm import LiteLLMGateway, load_sdk
 
-pytestmark = pytest.mark.skipif(
-    find_spec("litellm") is None, reason="Install the live extra to check the LiteLLM wire format."
-)
+# httpx is installed only with LiteLLM, so check for LiteLLM before importing it. Importing
+# LiteLLM here would skip the settings load_sdk applies first.
+if find_spec("litellm") is None:
+    pytest.skip("Install the live extra to check the LiteLLM wire format.", allow_module_level=True)
+
+import httpx  # noqa: E402
+
 KEY = "sk-wire-fixture"
 
 
