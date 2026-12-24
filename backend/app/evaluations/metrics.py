@@ -25,8 +25,11 @@ def call_metrics(
             Decimal(str(price.input_usd_per_million)) * input_tokens
             + Decimal(str(price.output_usd_per_million)) * output_tokens
         ) / 1_000_000
+    # Prefer the gateway's own measurement of the provider round trip. The caller's clock also
+    # covers dispatch bookkeeping and, on a worker's first live call, the SDK import.
+    latency = response.latency_ms if response is not None else None
     return CallMetrics(
-        latency_ms=round((perf_counter() - started) * 1000),
+        latency_ms=latency if latency is not None else round((perf_counter() - started) * 1000),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         estimated_cost_usd=cost,

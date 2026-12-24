@@ -36,14 +36,31 @@ class ModelResponse(BaseModel):
     output_tokens: int | None = Field(default=None, ge=0)
     # The provider's identifier for the completed request, when it returns one.
     request_id: str | None = Field(default=None, max_length=200)
+    # Why generation stopped, such as "stop" or "length" at the output limit. None when the
+    # provider does not say.
+    finish_reason: str | None = Field(default=None, max_length=40)
+    # The provider round trip measured by the gateway, excluding queueing and ledger work.
+    latency_ms: int | None = Field(default=None, ge=0)
 
 
 class GatewayError(Exception):
-    def __init__(self, code: str, message: str, *, sent: bool = True) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        sent: bool = True,
+        status_code: int | None = None,
+        error_type: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         # False only when the request certainly never left this process, so it cannot be billed.
         self.sent = sent
+        # The provider's HTTP status and the client exception class, for diagnosis. The
+        # provider's message is never kept because it can echo request data.
+        self.status_code = status_code
+        self.error_type = error_type
 
 
 class ModelGateway(Protocol):
