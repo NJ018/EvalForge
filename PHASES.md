@@ -127,3 +127,5 @@ Fixes made after the phase deliverables are listed in the [changelog](CHANGELOG.
 
 - [x] Return a budget error for study reservations above the per-run limit, bound trace coordinates, write report numbers in fixed notation, classify whitespace-only references as missing, configure the drafting and optimizer timeout, and prevent duplicate targets and datasets in the project form.
 - [x] Record every potentially billable provider call in a durable ledger, reserve its maximum cost before dispatch, fence stale workers with lease tokens, and let administrators reconcile charges with audited evidence.
+- [x] Pin LiteLLM to its bundled catalogs, keep unsupported parameters from being dropped, record the provider's own request ID, keep the status and type of provider errors, and add wire tests against the locked SDK and an opt-in live validation harness with reference datasets. See [VALIDATION.md](VALIDATION.md).
+- [ ] Run the live smoke and development-quality suites against each provider intended for launch, then the held-out suite once the judge configuration is frozen.

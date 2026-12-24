@@ -1483,6 +1483,8 @@ MODEL_SECRETS={"11111111-1111-4111-8111-111111111111":{"eval-provider":"<provide
 
 A registration can also supply `max_context_tokens`, `max_output_tokens`, and `pricing` with `effective_at`, `input_usd_per_million`, and `output_usd_per_million`. The catalog exposes the metadata for available models. A model without structured-output support is available as a target. Judge selection requires structured-output support.
 
+LiteLLM runs in offline mode with the model catalog bundled in the locked release, so updates to LiteLLM's online catalog cannot change how a request is built. EvalForge turns off LiteLLM's `drop_params` and `modify_params` switches, including ones set through the environment, so a parameter that a model rejects fails the call instead of being dropped. It also stops LiteLLM from loading a `.env` file into the process environment when it is imported. Before relying on a model as a target or judge, run the opt-in live checks in [VALIDATION.md](VALIDATION.md). That guide also lists which provider behaviors have been verified and how.
+
 ### 22.6 Run an approved HTTP target
 
 Set `HTTP_TARGET_ENDPOINTS` in the environment used by both the API and worker. Each organization maps endpoint IDs to exact URLs and optional bearer tokens. Use HTTPS for normal deployments. Development and test environments also accept `http://127.0.0.1` and `http://[::1]` for local fixtures.

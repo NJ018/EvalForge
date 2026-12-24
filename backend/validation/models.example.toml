@@ -1,0 +1,39 @@
+# Live provider validation settings. Copy this file outside the repository and edit the copy.
+#
+# Each model names the environment variable that holds its API key. Keys are read only when
+# a run is authorized and are never written to the plan, the results, or the logs.
+#
+# The prices below are the per-million-token rates in the catalog bundled with LiteLLM 1.112.9
+# (released 2026-12-18). They are examples. Check each rate against the provider's pricing
+# page and set effective_at to the date you checked. The harness budgets with these numbers.
+
+[limits]
+repeats = 3                   # judge repeats for the consistency and stability measures
+target_output_tokens = 256    # output limit for target answers in the smoke suite
+judge_output_tokens = 1024    # the judge limit calibration jobs use
+timeout_seconds = 30
+pass_threshold = 0.7
+
+[models.openai-small]
+model_id = "openai/gpt-4.1-mini"
+api_key_env = "OPENAI_API_KEY"
+pricing = { effective_at = "2026-12-18T00:00:00Z", input_usd_per_million = 0.40, output_usd_per_million = 1.60 }
+
+[models.anthropic-small]
+model_id = "anthropic/claude-haiku-4-5"
+api_key_env = "ANTHROPIC_API_KEY"
+pricing = { effective_at = "2026-12-18T00:00:00Z", input_usd_per_million = 1.00, output_usd_per_million = 5.00 }
+
+# A profile assigns a model to each role. Mixing providers, such as an OpenAI target with an
+# Anthropic judge, is allowed.
+[profiles.openai]
+target = "openai-small"
+judge = "openai-small"
+author = "openai-small"
+optimizer = "openai-small"
+
+[profiles.anthropic]
+target = "anthropic-small"
+judge = "anthropic-small"
+author = "anthropic-small"
+optimizer = "anthropic-small"

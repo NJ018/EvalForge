@@ -12,6 +12,12 @@ Notable changes to EvalForge. Dates use UTC.
 - Failure analysis: a whitespace-only reference answer is reported only as `missing_reference`, matching exact-match grading, and no longer also as a grading failure.
 - Drafting and optimizer calls use `GENERATION_TIMEOUT_SECONDS`, which defaults to 120 seconds and accepts 1–150. Other model calls keep their existing timeouts.
 - Project page: a newly registered target or imported dataset is selected after saving, so the next save adds a revision or version instead of a duplicate. Repeated submissions are ignored while a request is pending.
+- LiteLLM no longer downloads its model catalog and Anthropic beta-header map from GitHub when it is imported. It uses the copies bundled with the locked release, so request formatting cannot change between two runs of the same release.
+- `LITELLM_DROP_PARAMS` or `LITELLM_MODIFY_PARAMS` in the environment can no longer make LiteLLM drop or rewrite request parameters. A parameter a model rejects fails the call.
+- Importing LiteLLM no longer copies variables from a `.env` file into the process environment. In its default mode LiteLLM loaded the first `.env` file above its install directory, which for a virtual environment inside the repository is the project's own file. Settings built afterwards, including ones that exclude `.env` on purpose, picked up its values.
+- Anthropic calls record the provider's `request-id` header as `provider_request_id`. They previously recorded an ID that LiteLLM generated, which cannot be found in Anthropic's usage records.
+- The LiteLLM import no longer blocks the worker's event loop, and latency is timed around the provider request only. A worker's first model call previously included about three seconds of import time.
+- Failed provider calls keep the HTTP status and client exception type and are logged as `provider_call.failed`. The provider's message is still discarded. LiteLLM's feedback banner no longer interrupts JSON logs on standard output.
 
 ### Added
 
@@ -20,6 +26,8 @@ Notable changes to EvalForge. Dates use UTC.
 - Lease tokens on refinement jobs, so a worker whose lease expired can no longer write results. It can still record the charge of a call it already sent.
 - Administrator reconciliation of provider charges, including calls made before the ledger, with append-only records of previous values, evidence, credential ID, and request ID. A call's `revision` changes with every settlement, recovery, or reconciliation, so a reconciliation cannot overwrite a charge that settled after it was prepared, and a late response cannot overwrite a reconciliation. See `GET /api/v1/projects/{project_id}/provider-calls` and the [operations guide](OPERATIONS.md#provider-costs-and-reconciliation).
 - Run metrics, Markdown reports, the study panel, and calibration results show known cost, active reservations, unsettled calls held at their reserved maximum, unknown costs, and the available budget separately. The frontend formats amounts from the API's decimal strings without rounding.
+- [VALIDATION.md](VALIDATION.md) lists what EvalForge implements for real providers and how each part is verified. Wire tests run the locked LiteLLM release against canned OpenAI and Anthropic replies with sockets blocked, and check the exact request body, headers, structured-output format, truncation, and error mapping. They run when the `live` extra is installed.
+- An opt-in live validation harness, `python -m backend.validation`, with smoke cases and reference judgment datasets split into development and held-out sets. It prices every call before asking for authorization and cannot send anything under CI or pytest, without `EVALFORGE_LIVE_VALIDATION=1`, or without a matching plan digest and spending limit.
 
 ### Changed
 

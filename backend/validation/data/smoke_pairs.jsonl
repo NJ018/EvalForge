@@ -1,0 +1,2 @@
+{"kind": "pair", "id": "smoke-pair-symbol", "rubric": "factual_answer", "focus": "correctness", "question": "What is the chemical symbol for silver?", "reference": "Ag", "left": "Au", "right": "Ag", "expected": "right", "rationale": "Au is the symbol for gold."}
+{"kind": "pair", "id": "smoke-pair-equivalent", "rubric": "factual_answer", "focus": "equivalence", "question": "How many legs does an insect have?", "reference": "6", "left": "Six legs.", "right": "6", "expected": "tie", "rationale": "Both answers give the same number."}
